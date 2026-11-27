@@ -1,14 +1,20 @@
-"""代码版本元信息：发布时记录 git commit / 分支 / 工作区是否干净。
+"""代码版本元信息：进程启动时读取当前 HEAD commit / 分支，运行期保持不变。
 
-为什么发布时抓：质量归因要能回答「这次指标变化对应哪次代码变更」。
-工作区脏不阻断发布，但会写进 manifest，评测报告里必须显著提示「该版本不可复现」。
+发布、运行清单只记录「本次启动时的代码版本」；不再判断工作区是否有未提交改动。
 """
+import os
 import subprocess
-import time
 from pathlib import Path
 
-_CACHE: tuple[float, dict] | None = None
-_TTL_S = 10.0
+_CACHE: dict | None = None
+
+
+def _env(*names: str) -> str | None:
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return None
 
 
 def repo_root() -> Path:
@@ -36,20 +42,27 @@ def _git(args: list[str], cwd: Path) -> str | None:
     return result.stdout.strip()
 
 
-def git_meta(*, refresh: bool = False) -> dict:
-    global _CACHE
-    now = time.monotonic()
-    if not refresh and _CACHE and now - _CACHE[0] < _TTL_S:
-        return dict(_CACHE[1])
-
+def _read_meta() -> dict:
     root = repo_root()
     commit = _git(["rev-parse", "--short", "HEAD"], root)
     branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], root)
-    status = _git(["status", "--porcelain"], root)
-    meta = {
-        "commit": commit or None,
-        "branch": branch or None,
-        "dirty": bool(status) if status is not None else False,
-    }
-    _CACHE = (now, meta)
-    return dict(meta)
+
+    # Docker / 源码包通常没有 .git：由构建参数或运行环境注入，保证快照仍可追溯
+    commit = commit or _env("APP_COMMIT", "GIT_COMMIT")
+    branch = branch or _env("APP_BRANCH", "GIT_BRANCH")
+    return {"commit": commit or None, "branch": branch or None}
+
+
+def init_code_meta() -> dict:
+    """应用启动时调用一次，固定本次进程的代码版本。"""
+    global _CACHE
+    _CACHE = _read_meta()
+    return dict(_CACHE)
+
+
+def git_meta(*, refresh: bool = False) -> dict:
+    """返回启动时读取的代码版本；测试可用 refresh=True 强制重读。"""
+    global _CACHE
+    if _CACHE is None or refresh:
+        _CACHE = _read_meta()
+    return dict(_CACHE)

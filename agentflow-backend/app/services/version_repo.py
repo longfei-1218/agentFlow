@@ -237,8 +237,8 @@ async def publish_agent(agent: Agent, *, name: str, note: str = "") -> VersionDe
     async with db.transaction() as conn:
         await conn.execute(
             "INSERT INTO agent_versions (id, agent_id, version, config_hash, bundle_hash, "
-            "snapshot_json, manifest_json, code_commit, code_dirty, name, note, restored_from, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 version_id,
                 agent.id,
@@ -248,7 +248,6 @@ async def publish_agent(agent: Agent, *, name: str, note: str = "") -> VersionDe
                 orjson.dumps(snapshot).decode(),
                 orjson.dumps(manifest).decode(),
                 manifest["code"].get("commit"),
-                int(bool(manifest["code"].get("dirty"))),
                 name,
                 note,
                 None,
@@ -291,8 +290,8 @@ async def publish_flow(
     async with db.transaction() as conn:
         await conn.execute(
             "INSERT INTO flow_versions (id, flow_id, version, config_hash, bundle_hash, "
-            "snapshot_json, manifest_json, code_commit, code_dirty, name, note, restored_from, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"fv_{flow.id}_{version}",
                 flow.id,
@@ -302,7 +301,6 @@ async def publish_flow(
                 orjson.dumps(snapshot).decode(),
                 orjson.dumps(manifest).decode(),
                 manifest["code"].get("commit"),
-                int(bool(manifest["code"].get("dirty"))),
                 name,
                 note,
                 None,
@@ -338,7 +336,6 @@ def _row_to_version(row, kind: str) -> VersionDetail:
         config_hash=row["config_hash"],
         bundle_hash=row["bundle_hash"],
         code_commit=row["code_commit"],
-        code_dirty=bool(row["code_dirty"]),
         name=row["name"] or "",
         note=row["note"] or "",
         restored_from=row["restored_from"],
@@ -544,8 +541,8 @@ async def backfill_baselines() -> int:
         async with db.transaction() as conn:
             await conn.execute(
                 "INSERT OR IGNORE INTO agent_versions (id, agent_id, version, config_hash, bundle_hash, "
-                "snapshot_json, manifest_json, code_commit, code_dirty, name, note, restored_from, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     f"av_{agent.id}_1",
                     agent.id,
@@ -555,7 +552,6 @@ async def backfill_baselines() -> int:
                     orjson.dumps(agent_snapshot(agent)).decode(),
                     orjson.dumps(manifest).decode(),
                     manifest["code"].get("commit"),
-                    int(bool(manifest["code"].get("dirty"))),
                     "基线 v1",
                     "基线导入：版本功能上线前的当前配置",
                     None,
@@ -615,8 +611,8 @@ async def backfill_baselines() -> int:
         async with db.transaction() as conn:
             await conn.execute(
                 "INSERT OR IGNORE INTO flow_versions (id, flow_id, version, config_hash, bundle_hash, "
-                "snapshot_json, manifest_json, code_commit, code_dirty, name, note, restored_from, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     f"fv_{flow.id}_{version}",
                     flow.id,
@@ -626,7 +622,6 @@ async def backfill_baselines() -> int:
                     orjson.dumps(snapshot).decode(),
                     orjson.dumps(manifest).decode(),
                     manifest["code"].get("commit"),
-                    int(bool(manifest["code"].get("dirty"))),
                     f"基线 v{version}",
                     "基线导入：版本功能上线前的当前配置",
                     None,

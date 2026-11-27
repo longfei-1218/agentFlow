@@ -1,7 +1,11 @@
 .venv/
+.venv*/
 __pycache__/
 *.pyc
 .env
 data/*.db
 data/*.db-wal
 data/*.db-shm
+# LLM API Key 的本地加密密钥：绝不入库
+data/.secret.key
+**/.secret.key

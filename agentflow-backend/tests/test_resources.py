@@ -43,7 +43,9 @@ async def test_import_local_mcp_zip_into_owner_dir(client, monkeypatch, tmp_path
     server = (await client.get("/api/mcp-servers")).json()
     imported = next(item for item in server if item["id"] == body["targetId"])
     assert imported["source"] == "import"
-    assert imported["packagePath"] == str(package)
+    assert imported["packagePath"] == (
+        "${AGENTFLOW_RESOURCE_DATA_DIR}/" + package.relative_to(tmp_path / "resources").as_posix()
+    )
     assert imported["verifiedAt"]
 
 

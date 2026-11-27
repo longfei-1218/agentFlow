@@ -7,6 +7,7 @@ import { knowledgeApi, type KnowledgeBase } from "@/api/knowledge";
 import { mcpApi, type MCPServer, type MCPToolInfo } from "@/api/mcp";
 import { toolsApi, type ToolDef } from "@/api/tools";
 import { AgentChatPanel } from "@/components/agents/AgentChatPanel";
+import { ActionFeedbackDialog, type FeedbackPayload } from "@/components/ui/ActionFeedbackDialog";
 import { PublishDialog } from "@/components/versions/PublishDialog";
 import { useSettingsStore } from "@/store/settingsStore";
 import {
@@ -17,6 +18,7 @@ import {
   variableToText,
   type AgentPayload,
   type AgentResource,
+  type AgentValidationIssue,
   type AgentValidationResult,
   type ResourceKind,
   type VariableType,
@@ -115,6 +117,7 @@ export function AgentEditorPage() {
   });
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackPayload | null>(null);
 
   const [tools, setTools] = useState<ToolDef[]>([]);
   const [servers, setServers] = useState<MCPServer[]>([]);
@@ -238,11 +241,24 @@ export function AgentEditorPage() {
     return outputEdited ? outputVariablesToSchema(outputVariables) : form.output.schema;
   };
 
-  const preparePayload = (): AgentPayload | null => {
+  const issueText = (issue: AgentValidationIssue) => {
+    const prefix = [issue.nodeId ? `[${issue.nodeId}]` : "", issue.field ? `${issue.field}:` : ""]
+      .filter(Boolean)
+      .join(" ");
+    return `${prefix}${prefix ? " " : ""}${issue.message}`;
+  };
+
+  const validationDetails = (result: AgentValidationResult) => [
+    ...result.errors.map(issueText),
+    ...result.warnings.map((warning) => `提示：${warning}`),
+  ];
+
+  const preparePayload = (action: string): AgentPayload | null => {
     if (!form) return null;
     const outputProblem = outputEdited ? outputVariablesError(outputVariables) : null;
     if (outputProblem) {
       setError(outputProblem);
+      setFeedback({ tone: "error", title: `${action}失败`, message: outputProblem });
       return null;
     }
     return {
@@ -251,13 +267,16 @@ export function AgentEditorPage() {
     };
   };
 
-  const save = async () => {
-    if (!id || !form) return;
-    const payload = preparePayload();
-    if (!payload) return;
+  const save = async (
+    { notify = true, action = "保存" }: { notify?: boolean; action?: string } = {},
+  ): Promise<boolean> => {
+    if (!id || !form) return false;
+    const payload = preparePayload(action);
+    if (!payload) return false;
     setSaving(true);
     setError(null);
     setNotice(null);
+    if (notify) setFeedback(null);
     try {
       const updated = await agentsApi.update(id, payload);
       setForm(payload);
@@ -267,12 +286,47 @@ export function AgentEditorPage() {
         publishedHash: updated.publishedHash,
       });
       setDirty(false);
-      setNotice("已保存");
+      if (notify) setNotice("已保存");
       setChatReloadToken((value) => value + 1);
-      const runtime = await agentsApi.validateSaved(id);
-      setValidation(runtime);
+
+      // 保存本身已经成功；自动校验失败不应反过来把保存报成失败
+      let runtime: AgentValidationResult | null = null;
+      let validateError: string | null = null;
+      try {
+        runtime = await agentsApi.validateSaved(id);
+        setValidation(runtime);
+      } catch (err) {
+        setValidation(null);
+        validateError = err instanceof Error ? err.message : "自动校验失败";
+      }
+
+      if (!notify) return true;
+
+      if (runtime && !runtime.valid) {
+        setFeedback({
+          tone: "warning",
+          title: "保存成功，但校验未通过",
+          message: "草稿已保存；建议修正下列问题后再发布。",
+          details: validationDetails(runtime),
+        });
+      } else {
+        setFeedback({
+          tone: "success",
+          title: "保存成功",
+          message: [
+            "草稿已保存，可以继续对话，或发布为正式版本。",
+            validateError ? `自动校验暂不可用：${validateError}` : "",
+            runtime?.warnings.length ? `有 ${runtime.warnings.length} 条校验提示，不影响保存。` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          details: runtime?.warnings.map((warning) => `提示：${warning}`),
+        });
+      }
+      return true;
     } catch (err) {
-      applyError(err);
+      applyError(err, action, notify);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -280,13 +334,21 @@ export function AgentEditorPage() {
 
   const publish = async (versionName: string, note: string) => {
     if (!id) return;
-    if (!preparePayload()) return;
+    if (!preparePayload("发布")) return;
     setPublishing(true);
     setError(null);
     setNotice(null);
+    setFeedback(null);
     try {
       // 发布取服务端已保存内容：有未保存改动时先落盘，避免发出去的快照和屏幕不一致
-      if (dirty) await save();
+      if (dirty && !(await save({ notify: false, action: "发布前保存" }))) {
+        setFeedback({
+          tone: "error",
+          title: "发布失败",
+          message: "发布前自动保存未成功，请先修正保存错误后重试。",
+        });
+        return;
+      }
       const published = await agentsApi.publish(id, { name: versionName, note });
       setMeta({
         version: published.version,
@@ -296,35 +358,69 @@ export function AgentEditorPage() {
       setPublishOpen(false);
       setNotice(`已发布 v${published.version}，快照与指纹已写入版本记录`);
       setChatReloadToken((value) => value + 1);
+      setFeedback({
+        tone: "success",
+        title: `发布成功：v${published.version}`,
+        message: `版本名：${versionName}${note ? `\n发布说明：${note}` : ""}`,
+        details: ["配置快照、工具指纹与代码 commit 已写入版本记录；运行仍使用当前保存的配置。"],
+      });
     } catch (err) {
       setPublishOpen(false);
-      applyError(err);
+      setNotice(null);
+      applyError(err, "发布");
     } finally {
       setPublishing(false);
     }
   };
 
-  const validate = async () => {    if (!form) return;
-    const payload = preparePayload();
+  const validate = async () => {
+    if (!form) return;
+    const payload = preparePayload("校验");
     if (!payload) return;
     setError(null);
     setNotice(null);
+    setFeedback(null);
     try {
       const result = await agentsApi.validateDefinition(payload);
       setValidation(result);
+      if (result.valid) {
+        setFeedback({
+          tone: result.warnings.length > 0 ? "warning" : "success",
+          title: result.warnings.length > 0 ? "校验通过（有提示）" : "校验通过",
+          message:
+            result.warnings.length > 0
+              ? `配置可以保存或发布；有 ${result.warnings.length} 条提示，建议确认后再发布。`
+              : "配置检查通过，可以保存或发布。",
+          details: result.warnings.map((warning) => `提示：${warning}`),
+        });
+      } else {
+        setFeedback({
+          tone: "error",
+          title: "校验未通过",
+          message: `发现 ${result.errors.length} 个问题，请修正后再保存或发布。`,
+          details: validationDetails(result),
+        });
+      }
     } catch (err) {
-      applyError(err);
+      applyError(err, "校验");
     }
   };
 
-  const applyError = (err: unknown) => {
+  const applyError = (err: unknown, action: string, notify = true) => {
+    let message = err instanceof Error ? err.message : "操作失败";
+    let details: string[] = [];
     if (err instanceof ApiError) {
-      setError(`${err.message}${err.code ? `（${err.code}）` : ""}`);
+      message = `${err.message}${err.code ? `（${err.code}）` : ""}`;
       const raw = err.rawDetail as AgentValidationResult | null;
-      if (raw && Array.isArray(raw.errors)) setValidation(raw);
-      return;
+      if (raw && Array.isArray(raw.errors)) {
+        setValidation(raw);
+        details = validationDetails(raw);
+      } else if (err.detail.length > 0) {
+        details = err.detail.map(issueText);
+      }
     }
-    setError(err instanceof Error ? err.message : "操作失败");
+    setError(message);
+    if (notify) setFeedback({ tone: "error", title: `${action}失败`, message, details });
   };
 
   if (loading) {
@@ -645,6 +741,8 @@ export function AgentEditorPage() {
         onClose={() => setPublishOpen(false)}
         onConfirm={(versionName, note) => void publish(versionName, note)}
       />
+
+      <ActionFeedbackDialog feedback={feedback} onClose={() => setFeedback(null)} />
     </div>
   );
 }

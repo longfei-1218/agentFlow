@@ -1,4 +1,7 @@
 """R2-2：LLM 系统设置（存库、脱敏返回、优先级）。"""
+import orjson
+
+from app.database import db
 from app.services.settings_repo import get_llm_config
 
 
@@ -50,6 +53,16 @@ async def test_db_config_overrides_env(client):
     assert config.base_url == "http://db-wins/v1"
     assert config.model == "db-model"
     assert config.source == "db"
+    assert config.api_key == "sk-db-key-9999"
+
+
+async def test_db_never_stores_plaintext_api_key(client):
+    await client.put("/api/settings/llm", json={"apiKey": "sk-plaintext-should-not-appear"})
+
+    row = await db.fetchone("SELECT value_json FROM settings WHERE key = 'llm'")
+    stored = orjson.loads(row["value_json"])
+    assert stored["apiKey"].startswith("enc:v1:")
+    assert "sk-plaintext-should-not-appear" not in row["value_json"]
 
 
 async def test_test_endpoint_reports_failure_without_touching_network(client, monkeypatch):

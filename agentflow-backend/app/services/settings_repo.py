@@ -2,6 +2,7 @@
 
 为什么要有这一层：用户要求「LLM key 在系统配置里填」，而不是让他去改 .env 再重启。
 优先级 db > env > 空；API Key 只写不读返（返回时只给脱敏预览）。
+数据库里的 apiKey 用 `secret_store` 加密，避免 `data/agentflow.db` 出现明文密钥。
 """
 import orjson
 
@@ -9,6 +10,12 @@ from app.config import settings
 from app.database import db
 from app.services.event_bus import utc_now
 from app.services.llm import LLMConfig
+from app.services.secret_store import (
+    decrypt_secret,
+    encrypt_secret,
+    is_encrypted,
+    SecretDecryptError,
+)
 
 LLM_SETTING_KEY = "llm"
 
@@ -48,20 +55,36 @@ def _env_llm_config() -> LLMConfig:
 
 
 async def get_llm_config() -> LLMConfig:
-    """运行期取配置：库里填过就用库里的，否则回落 .env。"""
+    """运行期取配置：库里填过就用库里的，否则回落 .env。
+
+    读到历史明文 key 时就地加密回写（迁移只发生一次）。
+    """
     stored = await get_setting(LLM_SETTING_KEY)
     if stored is None:
         return _env_llm_config()
 
     value, _updated_at = stored
     fallback = _env_llm_config()
+
+    raw_key = str(value.get("apiKey") or "")
+    if raw_key and not is_encrypted(raw_key):
+        encrypted = encrypt_secret(raw_key)
+        value["apiKey"] = encrypted
+        await put_setting(LLM_SETTING_KEY, value)
+        raw_key = encrypted
+
+    try:
+        api_key = decrypt_secret(raw_key)
+    except SecretDecryptError:
+        api_key = ""
+
     return LLMConfig(
         base_url=str(value.get("baseUrl") or fallback.base_url),
-        api_key=str(value.get("apiKey") or ""),
+        api_key=api_key,
         model=str(value.get("model") or fallback.model),
         temperature=float(value.get("temperature", fallback.temperature)),
         max_tokens=int(value.get("maxTokens", fallback.max_tokens)),
-        source="db" if value.get("apiKey") else ("env" if settings.LLM_API_KEY.strip() else "none"),
+        source="db" if raw_key else "none",
     )
 
 
@@ -88,7 +111,8 @@ async def save_llm_config(patch: dict) -> tuple[LLMConfig, str]:
     if patch.get("maxTokens") is not None:
         value["maxTokens"] = int(patch["maxTokens"])
     if "apiKey" in patch and patch["apiKey"] is not None:
-        value["apiKey"] = str(patch["apiKey"]).strip()
+        # 空串表示清空；非空一律加密后再落库
+        value["apiKey"] = encrypt_secret(str(patch["apiKey"]).strip())
 
     updated_at = await put_setting(LLM_SETTING_KEY, value)
     return await get_llm_config(), updated_at

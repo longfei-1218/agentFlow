@@ -1,4 +1,5 @@
 """AgentFlow Studio API 入口。"""
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,11 +12,14 @@ from fastapi.staticfiles import StaticFiles
 from app.api import agents, artifacts, chat, flows, knowledge, mcp, nodes, resources, runs, settings as settings_api, tools, versions
 from app.config import settings
 from app.database import db, init_db
+from app.services.code_meta import git_meta, init_code_meta
 from app.services.run_manager import run_manager
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 启动时固定当前 HEAD，运行期间不再重读；发布与运行清单共用这一份元信息
+    init_code_meta()
     await init_db()
     yield
     # 先给执行器留下终态再关库，避免出现永远 running 的僵尸记录
@@ -81,7 +85,14 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "version": "1.1"}
+    meta = git_meta()
+    return {
+        "status": "ok",
+        "version": settings.APP_VERSION,
+        "commit": meta["commit"],
+        "branch": meta["branch"],
+        "buildTime": os.environ.get("BUILD_TIME") or None,
+    }
 
 
 # 生产构建产物可选托管；开发时用 Vite dev server + proxy。

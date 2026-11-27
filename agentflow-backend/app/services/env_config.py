@@ -11,9 +11,12 @@
 """
 import os
 import re
+import sys
 from pathlib import Path
 
 ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _base_scope() -> dict[str, str]:
@@ -34,6 +37,17 @@ def _base_scope() -> dict[str, str]:
                     merged[key] = value
         except Exception:  # noqa: BLE001 - 读 .env 失败不能阻断工具调用
             pass
+
+    # 内置占位符：让数据库里的 MCP / 工具配置不绑死 Windows 绝对路径。
+    # 用 setdefault，部署时仍然可以用同名环境变量覆盖。
+    merged.setdefault("AGENTFLOW_BACKEND_ROOT", str(_BACKEND_ROOT))
+    merged.setdefault("AGENTFLOW_PROJECT_ROOT", str(_BACKEND_ROOT.parent))
+    merged.setdefault("AGENTFLOW_PYTHON", sys.executable)
+
+    resource_dir = Path(merged.get("RESOURCE_DATA_DIR") or "./data/resources").expanduser()
+    if not resource_dir.is_absolute():
+        resource_dir = _BACKEND_ROOT / resource_dir
+    merged.setdefault("AGENTFLOW_RESOURCE_DATA_DIR", str(resource_dir.resolve()))
     return merged
 
 

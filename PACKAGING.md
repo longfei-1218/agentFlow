@@ -10,7 +10,7 @@
 |---|---|---|
 | **A. 单容器（FastAPI 托管前端）** | 单机、内网、演示、个人使用 | **默认推荐**，一个镜像 + 一个 `/data` 卷 |
 | B. Nginx + 后端容器分离 | 需要 TLS、域名、多环境、静态缓存 | 可选，增加一个 Nginx 容器 |
-| C. Windows 源码 zip + 启动脚本 | 客户机器不能装 Docker | 备选，依赖目标机 Python 3.10.10 |
+| C. Windows 源码 zip + 启动脚本 | 客户机器不能装 Docker | 备选，依赖目标机 Python 3.12.10 |
 | D. PyInstaller/Nuitka 单文件 | 完全免 Python 的 Windows 便携包 | **不推荐**，LangGraph/uvicorn/MCP 子进程动态导入风险高 |
 
 核心约束：SQLite + 进程内 `run_manager`，**只能单 uvicorn worker、单副本**。不要用 `--workers 2+`，也不要把同一个库挂到多个容器。
@@ -19,13 +19,13 @@
 
 ### 后端
 
-- Python：`3.10.10`（`agentflow-backend/.python-version`）。
+- Python：`3.12.10`（`agentflow-backend/.python-version`）。
 - 直接依赖：`requirements.txt` 已全部改为 `==` 精确 pin。
-- 完整运行期传递依赖：`requirements.lock.txt`，由 Python 3.10.10 干净虚拟环境安装后 `pip freeze` 生成。
+- 完整运行期传递依赖：`requirements.lock.txt`，由 Python 3.12.10 干净虚拟环境安装后 `pip freeze` 生成。
 - 开发依赖：`requirements-dev.txt` 精确 pin `pytest 8.4.2`、`pytest-asyncio 0.26.0`、`httpx 0.29.0`。
-- SQLite 运行时版本：3.39.4（当前环境）。
+- SQLite 运行时版本：3.49.1（Python 3.12.10 内置）。
 
-> 运行时升级提示：Python 3.10 已于 2026-10 停止安全维护。当前锁定与验证环境仍是 3.10.10；公网长期运行前，建议在 3.11/3.12 干净环境重跑 81 个测试，再切换 Dockerfile 的 Python 版本并重新生成 Linux lock。不要只改 Dockerfile 的版本号。
+> 版本口径：Python 3.10 已于 2026-10 停止安全维护，本项目已切到 3.12.10 并在该环境跑通全部后端测试。
 
 关键 pin：
 
@@ -40,6 +40,7 @@ sse-starlette==2.4.1
 python-multipart==0.0.32
 python-dotenv==1.2.4
 orjson==3.13.0
+cryptography==50.0.2
 pypdf==5.9.0
 langgraph==0.2.76
 langgraph-checkpoint-sqlite==2.0.9
@@ -54,7 +55,7 @@ langgraph-checkpoint-sqlite==2.0.9
 
 ### 锁定后的验收
 
-- `pytest`：**81 passed**。
+- `pytest`：**84 passed**。
 - `npm ci`：成功。
 - `npm run build`（`tsc --noEmit && vite build`）：成功。
 - `pip check`：No broken requirements found。
@@ -88,7 +89,7 @@ agentflow-studio:latest
 多阶段构建：
 
 1. `node:22.23.2-bookworm-slim` 构建前端，产出 `dist/`。
-2. `python:3.10.10-slim-bookworm` 安装 `requirements.lock.txt`，复制后端 `app/`、`resources/`、前端 `dist` 到 `web/dist`。
+2. `python:3.12.10-slim-bookworm` 安装 `requirements.lock.txt`，复制后端 `app/`、`resources/`、前端 `dist` 到 `web/dist`。
 3. 非 root 用户运行；`/data` 作为唯一持久化目录；`uvicorn --workers 1`。
 
 `app/main.py` 已经支持：如果 `agentflow-backend/web/dist` 存在，就把 `/` 挂成静态站点。因此单容器不需要额外改前端 API 地址：前端 `baseURL="/api"` 与后端同源。
@@ -105,7 +106,7 @@ RUN npm ci --no-audit --no-fund
 COPY agentflow-frontend/ ./
 RUN npm run build
 
-FROM python:3.10.10-slim-bookworm AS api
+FROM python:3.12.10-slim-bookworm AS api
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
@@ -144,11 +145,17 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--worker
 ```dockerfile
 ARG APP_VERSION=1.1
 ARG GIT_COMMIT=unknown
+ARG APP_BRANCH=unknown
+ARG APP_DIRTY=false
 ARG BUILD_TIME=unknown
 LABEL org.opencontainers.image.version=$APP_VERSION \
       org.opencontainers.image.revision=$GIT_COMMIT \
       org.opencontainers.image.created=$BUILD_TIME
-ENV APP_VERSION=$APP_VERSION GIT_COMMIT=$GIT_COMMIT BUILD_TIME=$BUILD_TIME
+ENV APP_VERSION=$APP_VERSION \
+    GIT_COMMIT=$GIT_COMMIT \
+    APP_BRANCH=$APP_BRANCH \
+    APP_DIRTY=$APP_DIRTY \
+    BUILD_TIME=$BUILD_TIME
 ```
 
 ### 3.3 `.dockerignore`
@@ -163,6 +170,8 @@ learning
 **/dist
 **/.venv
 agentflow-backend/data
+**/.secret.key
+**/.env
 **/*.log
 **/*.db
 **/__pycache__
@@ -276,7 +285,7 @@ Set-Location $PSScriptRoot
 & ".\.venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-前提：目标机安装 Python 3.10.10，并提前执行：
+前提：目标机安装 Python 3.12.10，并提前执行：
 
 ```powershell
 python -m venv .venv
@@ -289,18 +298,27 @@ python -m venv .venv
 
 ## 6. 版本与指纹
 
-单容器没有 `.git`，当前 `app/services/code_meta.py` 的 `git rev-parse` 会返回 `None`，导致版本快照里的 commit 丢失。落地镜像时必须补一条 fallback：
+单容器没有 `.git`，`app/services/code_meta.py` 已经支持 build 参数 fallback：
 
-1. 构建时传入 `GIT_COMMIT` 和 `APP_VERSION`；
-2. `code_meta.git_meta()` 在 git 命令失败时读取 `GIT_COMMIT` / `APP_VERSION`，`dirty` 默认 `false`；
-3. `/api/health` 返回 `APP_VERSION`、`GIT_COMMIT`、`BUILD_TIME`；
+1. 构建时传入 `APP_VERSION`、`GIT_COMMIT`、`APP_BRANCH`、`APP_DIRTY`、`BUILD_TIME`；
+2. `code_meta.git_meta()` 优先读 git；git 不可用时读 `APP_COMMIT`/`GIT_COMMIT`、`APP_BRANCH`/`GIT_BRANCH`、`APP_DIRTY`/`GIT_DIRTY`；
+3. `/api/health` 返回 `version`、`commit`、`branch`、`dirty`、`buildTime`；
 4. 版本快照和 `run_manifest` 继续记录 commit，保证 R6 质量归因可定位。
 
-这是打包前必须做的小改动，否则镜像里的版本指纹只剩配置指纹，没有代码 commit。
+源码包/镜像构建示例：
+
+```powershell
+$sha = git rev-parse --short HEAD
+$dirty = if (git status --porcelain) { "true" } else { "false" }
+docker build --build-arg GIT_COMMIT=$sha --build-arg APP_BRANCH=main --build-arg APP_DIRTY=$dirty -t agentflow-studio:1.1 .
+```
+
+没有 `.git` 时至少要传 `GIT_COMMIT`，否则快照里的 commit 仍会是 `null`。
 
 ## 7. 数据、迁移与回滚
 
-- `/data` 必须持久化：`agentflow.db`、`agentflow.db-wal`、`agentflow_checkpoints.db`、`artifacts/`、`resources/` 都在这里。
+- `/data` 必须持久化：`agentflow.db`、`agentflow.db-wal`、`agentflow_checkpoints.db`、`.secret.key`、`artifacts/`、`resources/` 都在这里。
+- `.secret.key` 是 LLM API Key 的本地加密密钥，**不要跟数据库一起对外分发**；生产建议改用环境变量 `LLM_ENCRYPTION_KEY`，数据库单独泄露也解不开。
 - SQLite 不要放 NFS/网络盘；单容器单进程写入。
 - 升级前备份：用 `sqlite3.backup` 复制，不要直接 `cp`（WAL 模式下可能拿到不一致快照）。
 - 启动自动迁移；本次清理已经做了物理删列，**回滚旧镜像不能只换 tag**，必须恢复升级前数据库或执行逆向补列。
@@ -325,12 +343,12 @@ python -m venv .venv
 9. 产出 SHA256SUMS + RELEASE.md
 ```
 
-CI 机必须使用 Linux 构建镜像；`requirements.lock.txt` 当前是在 Windows/Python 3.10.10 生成，Linux 镜像构建时如果发现平台差异，应在 Linux builder 里重新生成 `requirements.lock.linux.txt` 并提交，而不是在运行阶段临时解析版本。
+CI 机必须使用 Linux 构建镜像；`requirements.lock.txt` 当前是在 Windows/Python 3.12.10 生成，Linux 镜像构建时如果发现平台差异，应在 Linux builder 里重新生成 `requirements.lock.linux.txt` 并提交，而不是在运行阶段临时解析版本。
 
 ## 9. 验收清单
 
 - [ ] `npm ci` 在干净目录成功，`package-lock.json` 不再出现 `^`/`~` 解析。
-- [ ] `pytest` 全绿（当前 81 passed）。
+- [ ] `pytest` 全绿（当前 84 passed）。
 - [ ] `npm run build` 成功，`dist/index.html` 被复制到 `/app/web/dist`。
 - [ ] 空卷首次启动能建库、迁移、打开 `/`。
 - [ ] `/api/health`、`/api/versions`、`/api/tools`、`/api/mcp-servers` 正常。

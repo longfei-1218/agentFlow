@@ -2,7 +2,7 @@
 
 本地单用户 Web 端 Agent 编排平台。全局 Agent 库定义提示词、变量、模型、工具 / MCP / 知识库；Flow v2 只用六类编排节点引用 Agent，运行过程通过 SSE 实时展示 token、工具调用、审批与指标。
 
-当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 81 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent 和两 Agent 串联。
+当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 84 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent 和两 Agent 串联。
 
 ---
 
@@ -42,13 +42,13 @@ docs/
 
 ## 环境与启动
 
-要求 **Python 3.10.10**、**Node 22.23.2 / npm 10.9.8**（版本分别锁在 `.python-version`、`.nvmrc`），后端 8000、前端 5173。依赖与打包口径见 `PACKAGING.md`。
+要求 **Python 3.12.10**、**Node 22.23.2 / npm 10.9.8**（版本分别锁在 `.python-version`、`.nvmrc`），后端 8000、前端 5173。依赖与打包口径见 `PACKAGING.md`。
 
 首次准备：
 
 ```powershell
 cd agentflow-backend
-py -3.10 -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
 
 cd ..\agentflow-frontend
@@ -87,7 +87,7 @@ npm run dev
 | `/runs/:id` | 回放：事件时序、节点耗时、审批卡 |
 | `/tools` `/mcp` `/knowledge` `/eval` | 工具、MCP、知识库、评测页 |
 
-模型设置：右上角填 Base URL / 默认模型 / API Key，Key 只存库并回脱敏预览；未配置时运行 Agent 流程会返回 409 `LLM_NOT_CONFIGURED`。
+模型设置：右上角填 Base URL / 默认模型 / API Key，Key 加密后存库并只回脱敏预览；未配置时运行 Agent 流程会返回 409 `LLM_NOT_CONFIGURED`。本地加密密钥默认在 `agentflow-backend/data/.secret.key`（已被 Git 忽略），备份数据库时不要把这个密钥一起对外分发；生产环境可用 `LLM_ENCRYPTION_KEY` 环境变量替代。
 
 ---
 
@@ -132,7 +132,7 @@ npm run dev
 ```powershell
 cd agentflow-backend
 .venv\Scripts\python.exe -m pytest
-# 期望 81 passed
+# 期望 84 passed
 
 cd ..\agentflow-frontend
 node node_modules\typescript\bin\tsc --noEmit

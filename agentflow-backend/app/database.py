@@ -186,6 +186,61 @@ async def _backfill_legacy_resource_definitions(conn: aiosqlite.Connection) -> N
             )
 
 
+async def _encrypt_legacy_llm_key(conn: aiosqlite.Connection) -> None:
+    """把旧库 settings.llm 里的明文 apiKey 就地加密。
+
+    只处理一次；已经是 `enc:v1:` 的值原样保留。加密模块延迟导入，
+    避免 database 与 services 之间形成循环依赖。
+    """
+    from app.services.secret_store import encrypt_secret, is_encrypted
+
+    cursor = await conn.execute(
+        "SELECT value_json FROM settings WHERE key = 'llm'"
+    )
+    try:
+        row = await cursor.fetchone()
+    finally:
+        await cursor.close()
+    if row is None:
+        return
+    try:
+        value = json.loads(row[0] or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return
+    key = str(value.get("apiKey") or "")
+    if not key or is_encrypted(key):
+        return
+    value["apiKey"] = encrypt_secret(key)
+    await conn.execute(
+        "UPDATE settings SET value_json = ? WHERE key = 'llm'",
+        (json.dumps(value, ensure_ascii=False),),
+    )
+
+
+async def _portable_mcp_definitions(conn: aiosqlite.Connection) -> None:
+    """把 MCP 定义里落在当前仓库内的绝对路径改成 `${AGENTFLOW_*}` 占位符。"""
+    from app.services.portable_paths import portable_mcp_definition
+
+    cursor = await conn.execute("SELECT id, definition_json FROM mcp_servers")
+    try:
+        rows = await cursor.fetchall()
+    finally:
+        await cursor.close()
+    for row in rows:
+        try:
+            payload = json.loads(row[1] or "{}")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        portable = portable_mcp_definition(payload)
+        if portable != payload:
+            await conn.execute(
+                "UPDATE mcp_servers SET definition_json = ? WHERE id = ?",
+                (json.dumps(portable, ensure_ascii=False), row[0]),
+            )
+
+
 async def _migrate(conn: aiosqlite.Connection) -> None:
     """就地补列：CREATE TABLE IF NOT EXISTS 不会给已存在的旧表加字段。
 
@@ -257,6 +312,10 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     await _ensure_columns(conn, "agent_versions", {"name": "TEXT NOT NULL DEFAULT ''"})
     await _ensure_columns(conn, "flow_versions", {"name": "TEXT NOT NULL DEFAULT ''"})
 
+    # 代码版本只取启动时 HEAD，不再记录“工作区脏”这个历史字段
+    await _drop_columns(conn, "agent_versions", {"code_dirty"})
+    await _drop_columns(conn, "flow_versions", {"code_dirty"})
+
     # 清理两次架构变迁留下的冗余：run 旧版本列、资源表只写不查的列、两张空评测表
     runs_columns = await _column_names(conn, "runs")
     if "flow_version" in runs_columns:
@@ -270,6 +329,10 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     await _backfill_legacy_resource_definitions(conn)
     await _drop_columns(conn, "tools", {"kind", "schema_json", "endpoint", "risk"})
     await _drop_columns(conn, "mcp_servers", {"transport", "command_or_url"})
+
+    # 安全迁移：明文 LLM key -> 加密；仓库内绝对路径 -> 可移植占位符
+    await _encrypt_legacy_llm_key(conn)
+    await _portable_mcp_definitions(conn)
 
     # eval_results / eval_trials 零数据、零读写；R6 按实际指标重建
     await conn.execute("DROP TABLE IF EXISTS eval_trials")

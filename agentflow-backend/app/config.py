@@ -6,6 +6,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     DATABASE_PATH: str = "./data/agentflow.db"
+    # 本地数据库里的 API Key 用 Fernet 加密；环境变量优先，否则用 data/.secret.key
+    LLM_ENCRYPTION_KEY: str = ""
+    LLM_ENCRYPTION_KEY_FILE: str = ""
     # 内置工具落盘的产物目录；render_interview_repo 生成的 HTML 报告放这里
     ARTIFACT_DIR: str = "./data/artifacts"
     # 外部上传资源目录：staging 与 users/<owner>/{mcp,http_tools,knowledge}
@@ -33,6 +36,9 @@ class Settings(BaseSettings):
     ]
     # 5173 被占用换端口时也不用改配置；只放行本机回环地址
     CORS_ORIGIN_REGEX: str = r"http://(localhost|127\.0\.0\.1)(:\d+)?"
+
+    # /api/health 与打包产物展示用；不改业务逻辑
+    APP_VERSION: str = "1.1"
 
 
 settings = Settings()

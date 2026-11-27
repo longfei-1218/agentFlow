@@ -204,17 +204,21 @@ async def import_mcp_zip(zip_bytes: bytes) -> ResourceImportResult:
         installed_dir = _owner_dir("mcp") / f"{safe_id}-{uuid.uuid4().hex[:8]}"
         shutil.move(str(package_dir), str(installed_dir))
 
+        # 存相对资源根目录的可移植路径：换机器/换盘符后仍能启动；
+        # 运行期由 env_config 的 `${AGENTFLOW_RESOURCE_DATA_DIR}` 展开。
+        install_rel = installed_dir.relative_to(_base()).as_posix()
+        install_root = "${AGENTFLOW_RESOURCE_DATA_DIR}/" + install_rel
         installed_server = _mcp_create(
             name=name,
             transport="stdio",
-            command=sys.executable,
-            args=[str(installed_dir / entrypoint)],
+            command="${AGENTFLOW_PYTHON}",
+            args=[entrypoint],
             url="",
             headers={},
             env=env,
-            cwd=str(installed_dir),
+            cwd=install_root,
             timeout_s=timeout_s,
-            package_path=str(installed_dir),
+            package_path=install_root,
             manifest=manifest,
         )
         installed_server.status = "installed"

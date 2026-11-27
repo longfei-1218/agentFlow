@@ -1,6 +1,6 @@
 # AgentFlow Studio · 后端
 
-FastAPI + aiosqlite + sse-starlette + httpx + LangGraph。当前是 **Flow v2**：全局 Agent 库 + 六类编排节点 + Agent 作用域对话；步骤 5 已收尾，后端 81 条测试通过。
+FastAPI + aiosqlite + sse-starlette + httpx + LangGraph。运行环境 Python 3.12.10。当前是 **Flow v2**：全局 Agent 库 + 六类编排节点 + Agent 作用域对话；步骤 5 已收尾，后端 84 条测试通过。
 
 ## 已实现
 
@@ -57,7 +57,7 @@ cd agentflow-backend
 .venv\Scripts\python.exe -m pytest
 ```
 
-期望 **81 passed**，覆盖：
+期望 **84 passed**，覆盖：
 
 - Flow v2 默认 start/end、六类节点 Schema、结构校验、condition 分支、loop、human 暂停/批准/取消、旧 DSL `FLOW_DSL_LEGACY`；
 - Agent CRUD、零变量 Agent 保存与对话、变量渲染、`@tool` 强制、输出 Schema 重试、空回答、Agent 异步 run + SSE；

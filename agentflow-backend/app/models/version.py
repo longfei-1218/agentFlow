@@ -22,7 +22,6 @@ class VersionSummary(CamelModel):
     config_hash: str
     bundle_hash: str
     code_commit: str | None = None
-    code_dirty: bool = False
     name: str = ""
     note: str = ""
     restored_from: int | None = None

@@ -67,7 +67,6 @@ function ManifestPanel({ detail }: { detail: VersionDetail }) {
           <div className="font-mono">
             {manifest.code?.commit ?? "未知"}
             {manifest.code?.branch ? <span className="text-ink-3"> · {manifest.code.branch}</span> : null}
-            {detail.codeDirty && <span className="badge-red ml-2">工作区脏</span>}
           </div>
         </div>
         <div>
@@ -402,7 +401,6 @@ export function VersionsPage() {
                           <div className="flex items-center gap-1.5">
                             <span className="text-[13px] font-semibold">v{row.version}</span>
                             {isCurrent && <span className="badge-blue">当前</span>}
-                            {row.codeDirty && <span className="badge-red">脏</span>}
                           </div>
                           <div className="text-[11px] text-ink-3 mt-0.5">{when(row.createdAt)}</div>
                           {row.name && (

@@ -8,6 +8,7 @@ import orjson
 from app.database import db
 from app.models.mcp import MCPServerCreate, MCPServerDef
 from app.services.event_bus import utc_now
+from app.services.portable_paths import portable_mcp_definition
 
 COLS = "id, name, enabled, definition_json, created_at, updated_at"
 
@@ -48,7 +49,7 @@ async def create_server(payload: MCPServerCreate) -> MCPServerDef:
     now = utc_now()
     server = MCPServerDef(
         id=f"mcp_{now[:10].replace('-', '')}_{now[11:19].replace(':', '')}{_rand()}",
-        **payload.model_dump(),
+        **portable_mcp_definition(payload.model_dump()),
     )
     server.created_at = now
     server.updated_at = now
@@ -73,7 +74,7 @@ async def update_server(server_id: str, payload: MCPServerCreate) -> MCPServerDe
         if clash and clash["id"] != server_id:
             raise MCPNameConflict(f"MCP Server 名称已存在: {payload.name}")
 
-    server = MCPServerDef(id=server_id, **payload.model_dump())
+    server = MCPServerDef(id=server_id, **portable_mcp_definition(payload.model_dump()))
     server.created_at = existing.created_at
     server.updated_at = utc_now()
     await db.execute(

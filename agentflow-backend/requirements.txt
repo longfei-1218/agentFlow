@@ -1,4 +1,4 @@
-# 运行环境：Python 3.10.10（3.11+ 尚未验证；websockets 12 / uvicorn 0.34 组合专为 3.10 锁定）
+# 运行环境：Python 3.12.10
 # 所有直接依赖使用 == 精确版本；完整传递依赖见 requirements.lock.txt
 fastapi==0.162.5
 uvicorn[standard]==0.34.3
@@ -11,12 +11,14 @@ python-multipart==0.0.32
 # 工具 / MCP 的 ${VAR} 解析会合并后端 .env；显式声明避免依赖 pydantic-settings 的传递依赖
 python-dotenv==1.2.4
 orjson==3.13.0
+# 数据库里的 LLM API Key 用 Fernet 加密，禁止明文落库
+cryptography==50.0.2
 
 # parse_document MCP：简历 / JD 的 PDF 文本抽取（docx 用标准库 zipfile，不需要额外依赖）
 pypdf==5.9.0
 
 # R4：图执行器（条件边 / 有界循环 / checkpointer 中断续跑）
 # 注意：langsmith 会声明需要更高版本 websockets，pip 可能报一条冲突警告；
-# 本项目不用 LangSmith 云端 tracing，保持 websockets 12 才能让 uvicorn 0.34 在 Python 3.10 跑起来。
+# 本项目不用 LangSmith 云端 tracing，保持 websockets 12 才能让 uvicorn 0.34 在 Python 3.12 跑起来。
 langgraph==0.2.76
 langgraph-checkpoint-sqlite==2.0.9

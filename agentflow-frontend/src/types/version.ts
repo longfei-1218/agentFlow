@@ -4,7 +4,6 @@ export type VersionKind = "agent" | "flow";
 export interface CodeMeta {
   commit?: string | null;
   branch?: string | null;
-  dirty?: boolean;
 }
 
 export interface ResourceFingerprint {
@@ -54,7 +53,6 @@ export interface VersionSummary {
   configHash: string;
   bundleHash: string;
   codeCommit: string | null;
-  codeDirty: boolean;
   /** 发布时必填的版本名；老版本行为空，展示时回退到 vN */
   name: string;
   note: string;
