@@ -244,6 +244,26 @@ export function AgentEditorPage() {
     patch({ resources: form.resources.map((item, i) => (i === index ? { ...item, ...values } : item)) });
   };
 
+  const removeResource = (index: number) => {
+    if (!form) return;
+    const resource = form.resources[index];
+    if (!resource) return;
+    const alias = resource.alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    let template = form.prompt.template;
+    if (resource.kind === "mcp") {
+      template = template.replace(new RegExp(`[\\t ]*@mcp\\[${alias}\\.[^\\]]+\\][\\t ]*`, "g"), "");
+    } else {
+      const token = resourceToken(resource).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      template = template.replace(new RegExp(`[\\t ]*${token}[\\t ]*`, "g"), "");
+    }
+    template = template.replace(/\n{3,}/g, "\n\n").replace(/^\n+/, "").trimEnd();
+    patch({
+      resources: form.resources.filter((_, i) => i !== index),
+      prompt: { ...form.prompt, template },
+    });
+    setNotice(`已移除 ${KIND_META[resource.kind].label} 资源${resource.alias ? `「${resource.alias}」` : ""}，并清理对应引用`);
+  };
+
   const patchOutputVariable = (index: number, values: Partial<OutputVariable>) => {
     setOutputVariables((prev) => prev.map((item, i) => (i === index ? { ...item, ...values } : item)));
     setOutputEdited(true);
@@ -745,7 +765,7 @@ export function AgentEditorPage() {
                         {options.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                         {resource.id && !selected && <option value={resource.id}>{resource.id}（不存在）</option>}
                       </select>
-                      <button className="text-ink-3 hover:text-danger" onClick={() => patch({ resources: form.resources.filter((_, i) => i !== index) })}>
+                      <button className="text-ink-3 hover:text-danger" onClick={() => removeResource(index)}>
                         <Trash2 size={12} />
                       </button>
                     </div>
