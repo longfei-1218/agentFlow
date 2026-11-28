@@ -294,6 +294,13 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
         {"created_at": "TEXT", "updated_at": "TEXT"},
     )
 
+    # Skill 包：老库只有 SKILL.md 正文，补一个 files_json 后按单文件包回退。
+    await _ensure_columns(
+        conn,
+        "skills",
+        {"files_json": "TEXT NOT NULL DEFAULT '[]'"},
+    )
+
     # R5.1 对话模式：老库的 runs 没有会话归属，补列不删历史
     await _ensure_columns(conn, "runs", {"conversation_id": "TEXT"})
 

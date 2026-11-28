@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  FileText,
   Lock,
   RefreshCw,
   Search,
@@ -22,6 +23,12 @@ function formatDate(value: string): string {
     : parsed.toLocaleString("zh-CN", { hour12: false });
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
 function errorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : err instanceof Error ? err.message : fallback;
 }
@@ -36,6 +43,7 @@ export function SkillsPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [selectedFile, setSelectedFile] = useState("SKILL.md");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -75,6 +83,11 @@ export function SkillsPage() {
       .then((item) => {
         if (!alive) return;
         setDetail(item);
+        setSelectedFile(
+          item.files.some((file) => file.path === "SKILL.md")
+            ? "SKILL.md"
+            : item.files[0]?.path ?? "",
+        );
         setForm({
           name: item.name,
           description: item.description,
@@ -107,6 +120,9 @@ export function SkillsPage() {
       form.description !== detail.description ||
       form.content !== detail.content ||
       form.isPublic !== detail.isPublic);
+
+  const selectedPackageFile =
+    detail?.files.find((item) => item.path === selectedFile) ?? null;
 
   const save = async () => {
     if (!detail) return;
@@ -217,7 +233,7 @@ export function SkillsPage() {
               {skills.length === 0 ? (
                 <>
                   还没有 Skill<br />
-                  <span className="text-[11px]">点右上「上传 Skill」，SKILL.md 或包含 SKILL.md 的 zip 都可以</span>
+                  <span className="text-[11px]">点右上「上传 Skill」，支持整个 Skill 文件夹或 zip</span>
                 </>
               ) : (
                 "没有匹配的 Skill"
@@ -245,6 +261,8 @@ export function SkillsPage() {
                       <span>{item.isOwner ? "我上传" : "平台共享"}</span>
                       <span>·</span>
                       <span>{item.contentChars.toLocaleString()} 字</span>
+                      <span>·</span>
+                      <span>{item.fileCount} 文件 · {formatBytes(item.packageBytes)}</span>
                       <span className="ml-auto whitespace-nowrap">{formatDate(item.updatedAt)}</span>
                     </div>
                     {item.description && (
@@ -333,6 +351,61 @@ export function SkillsPage() {
                   <span>源文件 {detail.sourceFilename || "—"}</span>
                 </div>
               </label>
+
+              <div className="rounded-sm border border-line">
+                <div className="flex items-center gap-2 px-3 py-2 border-b border-line bg-slate-50">
+                  <FileText size={13} className="text-primary" />
+                  <span className="text-[12px] font-medium">Skill 包内文件</span>
+                  <span className="badge badge-gray">{detail.fileCount}</span>
+                  <span className="ml-auto text-[11px] text-ink-3">{formatBytes(detail.packageBytes)}</span>
+                </div>
+                <div className="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+                  <div className="max-h-[240px] overflow-y-auto border-r border-line py-1">
+                    {detail.files.map((item) => (
+                      <button
+                        key={item.path}
+                        className={`w-full text-left px-3 py-1.5 text-[11px] hover:bg-slate-50 ${
+                          selectedFile === item.path ? "bg-primary-soft text-primary" : ""
+                        }`}
+                        onClick={() => setSelectedFile(item.path)}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono truncate">{item.path}</span>
+                          {!item.isText && (
+                            <span className="badge badge-gray !text-[10px]">二进制</span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-ink-3 mt-0.5">
+                          {item.isText && item.content != null
+                            ? `${item.content.length.toLocaleString()} 字`
+                            : "不可文本预览"}{" "}
+                          · {formatBytes(item.sizeBytes)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="p-3 min-w-0">
+                    {selectedPackageFile?.path === "SKILL.md" ? (
+                      <div className="text-[11px] text-ink-3 leading-relaxed">
+                        SKILL.md 的正文在上方编辑区维护。保存时只改写 SKILL.md，包内其他文件保持不变。
+                      </div>
+                    ) : selectedPackageFile ? (
+                      selectedPackageFile.isText && selectedPackageFile.content != null ? (
+                        <pre className="max-h-[200px] overflow-auto whitespace-pre-wrap break-all text-[10px] leading-relaxed font-mono text-ink-2">
+                          {selectedPackageFile.content}
+                        </pre>
+                      ) : (
+                        <div className="text-[11px] text-ink-3">二进制文件不做文本预览。</div>
+                      )
+                    ) : (
+                      <div className="text-[11px] text-ink-3">选择左侧文件查看内容。</div>
+                    )}
+                  </div>
+                </div>
+                <div className="border-t border-line px-3 py-2 text-[10px] text-ink-3 leading-relaxed">
+                  运行时只注入 SKILL.md；Agent 需要 references、assets 等文本时，会调用 read_skill_file 按需读取。脚本只读，不执行。
+                </div>
+              </div>
 
               <label className="flex items-start gap-2 rounded-sm border border-line px-3 py-2 text-[12px]">
                 <input

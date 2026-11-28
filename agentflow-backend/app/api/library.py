@@ -3,7 +3,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 
-from app.models.library import AgentFile, Skill, SkillDetail, SkillUpdate
+from app.models.library import AgentFile, Skill, SkillDetail, SkillFile, SkillUpdate
 from app.services import agent_file_repo, document_parser, skill_parser, skill_repo
 
 files_router = APIRouter(prefix="/files", tags=["files"])
@@ -61,7 +61,7 @@ async def upload_skill(
     filename = _safe_filename(file.filename)
     data = await file.read()
     try:
-        parsed_name, parsed_description, content = skill_parser.parse_skill_file(
+        parsed = skill_parser.parse_skill_file(
             filename,
             data,
             name_override=name.strip(),
@@ -70,21 +70,38 @@ async def upload_skill(
     except skill_parser.SkillParseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await skill_repo.create_skill(
-        name=parsed_name,
-        description=parsed_description,
-        content=content,
+        name=parsed.name,
+        description=parsed.description,
+        content=parsed.content,
         is_public=is_public,
         source_filename=filename,
+        files=[item.to_dict() for item in parsed.files],
     )
 
 
 @skills_router.get("/{skill_id}", response_model=SkillDetail)
 async def get_skill(skill_id: str):
     try:
-        skill, content = await skill_repo.get_skill_content(skill_id)
+        skill, content, files = await skill_repo.get_skill_package(skill_id)
     except skill_repo.SkillNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return SkillDetail(**skill.model_dump(), content=content)
+    return SkillDetail(
+        **skill.model_dump(),
+        content=content,
+        files=[
+            SkillFile(
+                path=str(item.get("path") or ""),
+                is_text=bool(item.get("is_text", True)),
+                size_bytes=int(item.get("size_bytes") or 0),
+                content=(
+                    str(item.get("content") or "")
+                    if bool(item.get("is_text", True))
+                    else None
+                ),
+            )
+            for item in files
+        ],
+    )
 
 
 @skills_router.put("/{skill_id}", response_model=Skill)

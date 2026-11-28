@@ -42,13 +42,14 @@ class AgentRunError(RuntimeError):
 class BoundTool:
     fc_name: str
     display_name: str
-    kind: str  # tool | mcp
+    kind: str  # tool | mcp | skill
     description: str
     parameters: dict[str, Any]
     tool: Any = None
     server: Any = None
     mcp_tool: str = ""
     alias: str = ""
+    skill_files: dict[str, list[dict]] | None = None
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -160,6 +161,49 @@ def _validate_schema(data: Any, schema: dict[str, Any], path: str = "$") -> list
     return problems
 
 
+def _skill_manifest(files: list[dict]) -> str:
+    if not files:
+        return "（空包）"
+    lines = []
+    for item in files:
+        path = str(item.get("path") or "")
+        if path == "SKILL.md":
+            continue
+        size = int(item.get("size_bytes") or 0)
+        kind = "文本" if item.get("is_text", True) else "二进制"
+        lines.append(f"- {path}（{size:,} 字节，{kind}）")
+    return "\n".join(lines) if lines else "（只有 SKILL.md）"
+
+
+def _skill_reader_tool(skill_files: dict[str, list[dict]]) -> BoundTool:
+    aliases = list(skill_files.keys())
+    return BoundTool(
+        fc_name="read_skill_file",
+        display_name="读取 Skill 包内文件",
+        kind="skill",
+        description=(
+            "读取已挂载 Skill 包内的文本文件。SKILL.md 已直接注入，无需重复读取；"
+            "当 SKILL.md 指向 references/、assets/ 等文件时，用这个工具按需读取。脚本只能读取，不能执行。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "skill": {
+                    "type": "string",
+                    "description": "Skill 资源别名",
+                    "enum": aliases,
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Skill 包内的相对路径，如 references/rules.md",
+                },
+            },
+            "required": ["skill", "path"],
+        },
+        skill_files=skill_files,
+    )
+
+
 async def _build_prompt_and_resources(
     agent: Agent,
     variables: dict[str, Any],
@@ -172,6 +216,7 @@ async def _build_prompt_and_resources(
     used_names: set[str] = set()
     force_names: set[str] = set()
     knowledge_calls: list[dict] = []
+    skill_files: dict[str, list[dict]] = {}
 
     # Tool 资源：无论是否 @，都作为 FC 候选
     for res in agent.resources:
@@ -330,13 +375,24 @@ async def _build_prompt_and_resources(
                     code="AGENT_PROMPT_RESOURCE_UNKNOWN",
                 )
             try:
-                skill, content = await skill_repo.get_skill_content(res.id)
+                skill, content, files = await skill_repo.get_skill_package(res.id)
             except skill_repo.SkillNotFound as exc:
                 raise AgentRunError(str(exc), code="AGENT_RESOURCE_MISSING") from exc
+            extra_files = [item for item in files if item.get("path") != "SKILL.md"]
+            if extra_files:
+                skill_files[token.alias] = files
             prompt = prompt.replace(
                 f"@skill[{token.alias}]",
-                f"【Skill：{skill.name}】\n{content}\n【Skill 结束】",
+                (
+                    f"【Skill：{skill.name}】\n{content}\n"
+                    f"【Skill 包内文件（{len(files)} 个）】\n{_skill_manifest(files)}\n"
+                    "需要读取包内 references / assets 等文本文件时，调用 read_skill_file；"
+                    "包内脚本只能读取，不能执行。\n【Skill 结束】"
+                ),
             )
+
+    if skill_files:
+        bound.append(_skill_reader_tool(skill_files))
 
     return _render_vars(prompt, variables).strip(), bound, force_names, knowledge_calls
 
@@ -465,6 +521,51 @@ async def _execute_call(
                     "latencyMs": invocation.latency_ms,
                 }
             )
+        elif match.kind == "skill":
+            alias = str(args.get("skill") or "").strip()
+            path = str(args.get("path") or "").strip().replace("\\", "/")
+            package = (match.skill_files or {}).get(alias)
+            file = next((item for item in (package or []) if item.get("path") == path), None)
+            if file is None:
+                error = f"Skill 包内没有文件: {alias}/{path}"
+            elif not bool(file.get("is_text", True)):
+                error = f"文件是二进制，不能作为文本读取: {alias}/{path}"
+            else:
+                content = f"【Skill 文件：{alias}/{path}】\n{file.get('content') or ''}\n【文件结束】"
+                result_payload = {
+                    "tool": match.display_name,
+                    "ok": True,
+                    "result": content,
+                    "latencyMs": 0,
+                    "source": "skill",
+                }
+                trace.append(
+                    {
+                        "tool": match.display_name,
+                        "source": "skill",
+                        "args": args,
+                        "ok": True,
+                        "path": path,
+                    }
+                )
+                if emit:
+                    await emit("tool_result", result_payload)
+                return {"role": "tool", "tool_call_id": call.get("id"), "content": content}
+            if emit:
+                await emit(
+                    "tool_result",
+                    {"tool": match.display_name, "ok": False, "error": error, "source": "skill"},
+                )
+            trace.append(
+                {
+                    "tool": match.display_name,
+                    "source": "skill",
+                    "args": args,
+                    "ok": False,
+                    "error": error,
+                }
+            )
+            return {"role": "tool", "tool_call_id": call.get("id"), "content": f"ERROR: {error}"}
         else:
             text, _, latency = await mcp_client.call_tool(match.server, match.mcp_tool, args)
             content = text

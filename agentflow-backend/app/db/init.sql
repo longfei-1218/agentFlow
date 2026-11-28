@@ -255,13 +255,14 @@ CREATE TABLE IF NOT EXISTS agent_files (
 CREATE INDEX IF NOT EXISTS idx_agent_files_owner
     ON agent_files(owner_id, created_at DESC);
 
--- Skill 资源：SKILL.md 文本；is_public=1 的 Skill 对其他账号只读可见
+-- Skill 资源：content 为 SKILL.md 正文，files_json 保存完整 Skill 文件夹（含附件）；is_public=1 对其他账号只读
 CREATE TABLE IF NOT EXISTS skills (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL,
+    files_json TEXT NOT NULL DEFAULT '[]',
     is_public INTEGER NOT NULL DEFAULT 1,
     source_filename TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,

@@ -91,24 +91,153 @@ def test_document_parser_supports_pdf_docx_markdown():
     assert "有效的 Word" in str(exc.value)
 
 
-def test_skill_parser_reads_frontmatter_and_zip_only_markdown():
-    name, description, content = skill_parser.parse_skill_file(
+def test_skill_parser_reads_frontmatter_and_full_zip_folder():
+    parsed = skill_parser.parse_skill_file(
         "SKILL.md",
         "---\nname: 写作助手\ndescription: 帮助润色\n---\n\n按步骤执行。".encode(),
     )
-    assert name == "写作助手"
-    assert description == "帮助润色"
-    assert content == "按步骤执行。"
-    assert "name:" not in content
+    assert parsed.name == "写作助手"
+    assert parsed.description == "帮助润色"
+    assert parsed.content == "按步骤执行。"
+    assert parsed.files[0].path == "SKILL.md"
+    assert "name:" not in parsed.content
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("pkg/SKILL.md", "# 公共 Skill\n做一件事".encode())
+        archive.writestr(
+            "pkg/SKILL.md",
+            "---\nname: 打包助手\ndescription: 读参考文件\n---\n\n先读 references/guide.md。".encode(),
+        )
         archive.writestr("pkg/scripts/run.py", b"print('must not execute')")
-    name, _description, content = skill_parser.parse_skill_file("skill.zip", buffer.getvalue())
-    assert name == "skill"
-    assert content == "# 公共 Skill\n做一件事"
-    assert "print" not in content
+        archive.writestr("pkg/references/guide.md", "# 指南\n逐步执行。".encode())
+        archive.writestr("pkg/assets/logo.bin", b"\x00\x01\x02")
+    parsed = skill_parser.parse_skill_file("skill.zip", buffer.getvalue())
+    assert parsed.name == "打包助手"
+    assert parsed.folder_name == "pkg"
+    assert parsed.content == "先读 references/guide.md。"
+    assert parsed.file_count == 4
+    assert {item.path for item in parsed.files} == {
+        "SKILL.md",
+        "scripts/run.py",
+        "references/guide.md",
+        "assets/logo.bin",
+    }
+    assert next(item for item in parsed.files if item.path == "scripts/run.py").content
+    assert next(item for item in parsed.files if item.path == "assets/logo.bin").is_text is False
+
+
+def test_skill_parser_requires_top_level_skill_md():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("pkg/README.md", b"no skill here")
+    with pytest.raises(skill_parser.SkillParseError) as exc:
+        skill_parser.parse_skill_file("skill.zip", buffer.getvalue())
+    assert "SKILL.md" in str(exc.value)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("pkg/skill.md", b"# lower case")
+    with pytest.raises(skill_parser.SkillParseError) as exc:
+        skill_parser.parse_skill_file("skill.zip", buffer.getvalue())
+    assert "大小写" in str(exc.value)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("pkg/nested/SKILL.md", b"# too deep")
+    with pytest.raises(skill_parser.SkillParseError) as exc:
+        skill_parser.parse_skill_file("skill.zip", buffer.getvalue())
+    assert "一层" in str(exc.value)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("pkg/SKILL.md", b"# valid")
+        archive.writestr("../evil.txt", b"bad")
+    with pytest.raises(skill_parser.SkillParseError) as exc:
+        skill_parser.parse_skill_file("skill.zip", buffer.getvalue())
+    assert "非法路径" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_agent_reads_skill_package_files_on_demand(client, monkeypatch):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "job/SKILL.md",
+            "---\nname: 求职包\ndescription: 读参考\n---\n\n需要时读 references/guide.md。".encode(),
+        )
+        archive.writestr("job/references/guide.md", "这是包内参考内容。".encode())
+    upload = await client.post(
+        "/api/skills",
+        files={"file": ("job.zip", buffer.getvalue(), "application/zip")},
+        data={"is_public": "true"},
+    )
+    assert upload.status_code == 201, upload.text
+    skill_id = upload.json()["id"]
+
+    payload = {
+        **BASE_AGENT,
+        "prompt": {"system": "", "template": "@skill[job]\n{{query}}"},
+        "resources": [{"kind": "skill", "id": skill_id, "alias": "job"}],
+    }
+    created = await client.post("/api/agents", json=payload)
+    assert created.status_code == 201, created.text
+    agent_id = created.json()["id"]
+
+    seen: list[list[dict]] = []
+
+    async def fake_stream(_config, messages, **_kwargs):
+        seen.append(messages)
+        if not any(item.get("role") == "tool" for item in messages):
+            yield LLMDelta(
+                tool_calls=[
+                    {
+                        "id": "call_skill",
+                        "name": "read_skill_file",
+                        "arguments": '{"skill":"job","path":"references/guide.md"}',
+                    }
+                ],
+                delta_tokens=4,
+                delta_completion_tokens=3,
+            )
+            return
+        yield LLMDelta(text="已读取包内参考。", delta_tokens=4, delta_completion_tokens=3)
+
+    monkeypatch.setattr(agent_runner.llm, "stream_completion", fake_stream)
+    run = await client.post(f"/api/agents/{agent_id}/run", json={"variables": {"query": "执行"}})
+    assert run.status_code == 200, run.text
+    assert run.json()["text"] == "已读取包内参考。"
+    assert "references/guide.md" in seen[0][-1]["content"]
+    assert any(item.get("path") == "references/guide.md" for item in run.json()["toolCalls"])
+
+
+@pytest.mark.asyncio
+async def test_upload_full_skill_folder_zip(client):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "career-ops/SKILL.md",
+            "---\nname: 求职助手\ndescription: 读模式文件\n---\n\n先读 references/modes.md。".encode(),
+        )
+        archive.writestr("career-ops/references/modes.md", "模式一：评估 JD".encode())
+        archive.writestr("career-ops/scripts/run.js", "console.log('not executed')".encode())
+    upload = await client.post(
+        "/api/skills",
+        files={"file": ("career-ops.zip", buffer.getvalue(), "application/zip")},
+        data={"is_public": "true"},
+    )
+    assert upload.status_code == 201, upload.text
+    skill_id = upload.json()["id"]
+    assert upload.json()["fileCount"] == 3
+    detail = await client.get(f"/api/skills/{skill_id}")
+    assert detail.status_code == 200, detail.text
+    data = detail.json()
+    assert data["name"] == "求职助手"
+    assert {item["path"] for item in data["files"]} == {
+        "SKILL.md",
+        "references/modes.md",
+        "scripts/run.js",
+    }
+    assert "模式一" in next(item for item in data["files"] if item["path"] == "references/modes.md")["content"]
 
 
 @pytest.mark.asyncio
@@ -131,6 +260,8 @@ async def test_skill_detail_and_only_uploader_can_edit(client):
     assert detail.status_code == 200, detail.text
     assert detail.json()["content"] == "旧内容"
     assert detail.json()["isOwner"] is True
+    assert detail.json()["fileCount"] == 1
+    assert detail.json()["files"][0]["path"] == "SKILL.md"
 
     updated = await client.put(
         f"/api/skills/{skill_id}",
@@ -144,6 +275,12 @@ async def test_skill_detail_and_only_uploader_can_edit(client):
     assert updated.status_code == 200, updated.text
     assert updated.json()["name"] == "平台规范 v2"
     assert updated.json()["contentChars"] == len("新内容：先核对事实。")
+
+    updated_detail = await client.get(f"/api/skills/{skill_id}")
+    assert updated_detail.status_code == 200, updated_detail.text
+    raw_skill = updated_detail.json()["files"][0]["content"]
+    assert "name: 平台规范 v2" in raw_skill
+    assert "新内容：先核对事实。" in raw_skill
 
     other = await _other_user("13300133005")
     try:

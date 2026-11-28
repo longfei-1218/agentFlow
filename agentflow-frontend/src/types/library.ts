@@ -9,6 +9,13 @@ export interface AgentFile {
   createdAt: string;
 }
 
+export interface SkillFile {
+  path: string;
+  isText: boolean;
+  sizeBytes: number;
+  content: string | null;
+}
+
 export interface Skill {
   id: string;
   name: string;
@@ -17,10 +24,13 @@ export interface Skill {
   isOwner: boolean;
   sourceFilename: string;
   contentChars: number;
+  fileCount: number;
+  packageBytes: number;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface SkillDetail extends Skill {
   content: string;
+  files: SkillFile[];
 }

@@ -14,6 +14,15 @@ class AgentFile(CamelModel):
     created_at: str
 
 
+class SkillFile(CamelModel):
+    """Skill 包内的一个文件；二进制文件只返回元信息。"""
+
+    path: str
+    is_text: bool = True
+    size_bytes: int = 0
+    content: str | None = None
+
+
 class Skill(CamelModel):
     id: str
     name: str
@@ -22,12 +31,15 @@ class Skill(CamelModel):
     is_owner: bool = True
     source_filename: str = ""
     content_chars: int = 0
+    file_count: int = 0
+    package_bytes: int = 0
     created_at: str
     updated_at: str
 
 
 class SkillDetail(Skill):
     content: str = ""
+    files: list[SkillFile] = Field(default_factory=list)
 
 
 class SkillUpdate(CamelModel):

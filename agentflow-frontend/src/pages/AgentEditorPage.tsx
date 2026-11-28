@@ -767,7 +767,7 @@ export function AgentEditorPage() {
                     {resource.kind === "skill" && (
                       <div className="mt-1.5 text-[11px] text-ink-3">
                         {selectedSkill
-                          ? `${selectedSkill.isOwner ? "自有" : "公共只读"} Skill · ${selectedSkill.description || "未填写描述"}；运行时注入 SKILL.md 内容。`
+                          ? `${selectedSkill.isOwner ? "自有" : "公共只读"} Skill · ${selectedSkill.fileCount} 个文件 · ${selectedSkill.description || "未填写描述"}；运行时注入 SKILL.md，附件由 read_skill_file 按需读取。`
                           : "从 Skill 库选择，或点右上角「上传 Skill」。"}
                       </div>
                     )}
