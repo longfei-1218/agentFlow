@@ -45,5 +45,5 @@ class SkillDetail(Skill):
 class SkillUpdate(CamelModel):
     name: str = Field(min_length=1, max_length=64)
     description: str = Field(default="", max_length=240)
-    content: str = Field(min_length=1, max_length=60_000)
+    content: str = Field(min_length=1, max_length=50_000)
     is_public: bool = True

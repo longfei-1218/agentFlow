@@ -342,12 +342,12 @@ export function SkillsPage() {
                 <textarea
                   className="field min-h-[340px] font-mono text-[12px] leading-relaxed disabled:bg-slate-100 disabled:text-ink-2"
                   value={form.content}
-                  maxLength={60000}
+                  maxLength={50000}
                   disabled={!detail.isOwner}
                   onChange={(event) => setForm((prev) => ({ ...prev, content: event.target.value }))}
                 />
                 <div className="flex items-center gap-2 mt-1 text-[11px] text-ink-3">
-                  <span>{form.content.length.toLocaleString()} / 60,000 字</span>
+                  <span>{form.content.length.toLocaleString()} / 50,000 字</span>
                   <span>源文件 {detail.sourceFilename || "—"}</span>
                 </div>
               </label>
