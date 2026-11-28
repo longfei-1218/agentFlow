@@ -23,7 +23,7 @@ import yaml
 MAX_SKILL_BYTES = 10 * 1024 * 1024
 MAX_SKILL_TEXT_CHARS = 50_000
 MAX_PACKAGE_FILE_TEXT_CHARS = 150_000
-MAX_PACKAGE_TEXT_CHARS = 600_000
+MAX_PACKAGE_TEXT_CHARS = 1_000_000
 MAX_ZIP_ENTRIES = 300
 MAX_ZIP_UNCOMPRESSED = 30 * 1024 * 1024
 
@@ -222,7 +222,7 @@ def _zip_skill_package(
                 total_text += len(package_file.content)
                 if total_text > MAX_PACKAGE_TEXT_CHARS:
                     raise SkillParseError(
-                        f"Skill 包内文本超过 {MAX_PACKAGE_TEXT_CHARS} 字",
+                        f"Skill 包内文本 {total_text:,} 字，超过 {MAX_PACKAGE_TEXT_CHARS:,} 字上限",
                         "SKILL_TEXT_TOO_LARGE",
                     )
             files.append(package_file)
