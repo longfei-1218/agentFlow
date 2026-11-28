@@ -133,12 +133,27 @@ export function AgentChatPanel({
       setVariableText(initial);
 
       let list = await chatApi.list({ agentId, flowId: scope.flowId, nodeId: scope.nodeId });
-      if (list.length === 0) {
-        const created = await chatApi.create({ agentId, flowId: scope.flowId, nodeId: scope.nodeId }, loaded.name);
-        list = [created];
+      // 进入页面默认落在空会话：最新会话若已有聊天记录，就新建一条；
+      // 若上一条本来就是空的（例如上次进入后没发消息），直接复用，避免堆积空会话。
+      let targetId: string | null = null;
+      if (list.length > 0) {
+        try {
+          const latest = await chatApi.get(list[0].id);
+          if (latest.messages.length === 0) targetId = latest.id;
+        } catch {
+          // 最新会话读取失败时按“需要新会话”处理
+        }
+      }
+      if (!targetId) {
+        const created = await chatApi.create(
+          { agentId, flowId: scope.flowId, nodeId: scope.nodeId },
+          loaded.name,
+        );
+        list = [created, ...list.filter((item) => item.id !== created.id)];
+        targetId = created.id;
       }
       setConversations(list);
-      await loadDetail(list[0].id);
+      await loadDetail(targetId);
     } catch (err) {
       if (err instanceof ApiError) setError(`${err.message}${err.code ? `（${err.code}）` : ""}`);
       else setError(err instanceof Error ? err.message : "加载会话失败");
@@ -375,7 +390,7 @@ export function AgentChatPanel({
           <span className={`chip ${flowId ? "!bg-violet-50 !text-violet" : ""}`}>
             {flowId ? `节点作用域 ${nodeId}` : "Agent 直聊"}
           </span>
-          <span className="text-[11px] text-ink-3">同一 Agent 在库内 / 不同流程节点各自独立历史</span>
+          <span className="text-[11px] text-ink-3">进入时默认新会话 · 历史会话可手动切换</span>
           <Link className="ml-auto text-[12px] text-primary hover:underline" to={`/agents/${agent.id}`}>编辑 Agent</Link>
         </div>
       )}
