@@ -19,6 +19,7 @@ from app.services.run_repo import (
     row_to_run,
     update_run,
 )
+from app.services.tenancy import require_owner
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -36,8 +37,8 @@ async def list_runs(
     started_before: str | None = Query(default=None, description="ISO 时间上界（含）"),
     limit: int = Query(default=100, ge=1, le=500),
 ):
-    where: list[str] = []
-    params: list = []
+    where: list[str] = ["owner_id = ?"]
+    params: list = [require_owner()]
     if flow_id:
         where.append("target_type = 'flow' AND target_id = ?")
         params.append(flow_id)
@@ -256,19 +257,24 @@ async def run_to_case(run_id: str, payload: dict | None = None):
         "source_run_id": run.id,
     }
     set_id = (payload or {}).get("eval_set_id") or "eval_default"
+    owner = require_owner()
 
-    row = await db.fetchone("SELECT id FROM eval_sets WHERE id = ?", (set_id,))
+    row = await db.fetchone(
+        "SELECT id FROM eval_sets WHERE id = ? AND owner_id = ?", (set_id, owner)
+    )
     if row is None:
         await db.execute(
-            "INSERT INTO eval_sets (id, name, cases_json, rubric_version, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (set_id, "默认评测集", "[]", "v1", utc_now()),
+            "INSERT INTO eval_sets (id, owner_id, name, cases_json, rubric_version, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (set_id, owner, "默认评测集", "[]", "v1", utc_now()),
         )
-    row = await db.fetchone("SELECT cases_json FROM eval_sets WHERE id = ?", (set_id,))
+    row = await db.fetchone(
+        "SELECT cases_json FROM eval_sets WHERE id = ? AND owner_id = ?", (set_id, owner)
+    )
     cases = orjson.loads(row["cases_json"]) if row and row["cases_json"] else []
     cases.append(case)
     await db.execute(
-        "UPDATE eval_sets SET cases_json = ? WHERE id = ?",
-        (orjson.dumps(cases).decode(), set_id),
+        "UPDATE eval_sets SET cases_json = ? WHERE id = ? AND owner_id = ?",
+        (orjson.dumps(cases).decode(), set_id, owner),
     )
     return {"case_id": case["id"], "eval_set_id": set_id}

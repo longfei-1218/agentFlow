@@ -1,6 +1,6 @@
 # AgentFlow Studio 打包与部署方案
 
-> 状态：方案稿，待确认后落地。当前项目是单用户本地原型：FastAPI + SQLite + LangGraph，前端 Vite/React。
+> 状态：方案稿，待确认后落地。当前项目是多用户工作台：FastAPI + SQLite + LangGraph，前端 Vite/React；手机号账号与会话 Cookie 已接入。
 > 目标：产出可复现、可升级、可回滚的交付包，同时保留版本/指纹追踪能力。
 > 公网服务器、域名备案、Nginx TLS 等上线资源见 `docs/public-deployment-plan.md`；本文聚焦依赖锁定、构建产物与打包方式。
 

@@ -13,6 +13,7 @@ from app.services.agent_service import normalize_variables
 from app.services.event_bus import event_bus, utc_now
 from app.services.run_manager import run_manager
 from app.services.run_repo import update_run
+from app.services.tenancy import require_owner
 
 
 async def create_agent_run(
@@ -36,11 +37,12 @@ async def create_agent_run(
         conversation_id=conversation_id,
     )
     await db.execute(
-        "INSERT INTO runs (id, target_type, target_id, target_version, version_mode, "
+        "INSERT INTO runs (id, owner_id, target_type, target_id, target_version, version_mode, "
         "manifest_json, status, inputs_json, state_json, token_usage, cost, started_at, conversation_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             run.id,
+            require_owner(),
             run.target_type,
             run.target_id,
             run.target_version,

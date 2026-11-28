@@ -37,6 +37,8 @@ function normalizeIssues(detail: unknown): ApiIssue[] {
 export const api = axios.create({
   baseURL: "/api",
   timeout: 15000,
+  // 会话是 HttpOnly Cookie，跨端口/跨域调试时必须允许携带凭据
+  withCredentials: true,
   headers: { "Content-Type": "application/json" },
 });
 
@@ -44,8 +46,14 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     const data = error.response?.data;
+    const status = error.response?.status ?? 0;
+    const url = String(error.config?.url ?? "");
+    if (status === 401 && !url.startsWith("/auth/")) {
+      // 不在这里直接跳转：由 AuthProvider 清理用户，RequireAuth 统一回登录页
+      window.dispatchEvent(new Event("agentflow:unauthorized"));
+    }
     throw new ApiError(
-      error.response?.status ?? 0,
+      status,
       data?.code ?? "NETWORK_ERROR",
       data?.message ?? error.message ?? "请求失败",
       normalizeIssues(data?.detail),

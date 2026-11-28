@@ -6,6 +6,7 @@ import orjson
 from app.database import db
 from app.models.chat import ChatMessage, ChatTurnResult, Conversation
 from app.services.event_bus import utc_now
+from app.services.tenancy import require_owner
 
 HISTORY_MAX_TURNS = 6
 HISTORY_MAX_CHARS = 3000
@@ -53,7 +54,9 @@ async def create_conversation(
     flow_id: str | None = None,
     node_id: str | None = None,
     title: str = "",
+    owner_id: str | None = None,
 ) -> Conversation:
+    owner = owner_id or require_owner()
     now = utc_now()
     conversation = Conversation(
         id=f"conv_{uuid.uuid4().hex[:12]}",
@@ -65,10 +68,11 @@ async def create_conversation(
         updated_at=now,
     )
     await db.execute(
-        "INSERT INTO conversations (id, agent_id, flow_id, node_id, title, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO conversations (id, owner_id, agent_id, flow_id, node_id, title, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             conversation.id,
+            owner,
             conversation.agent_id,
             conversation.flow_id,
             conversation.node_id,
@@ -86,9 +90,11 @@ async def find_or_create_conversation(
     flow_id: str | None = None,
     node_id: str | None = None,
     title: str = "",
+    owner_id: str | None = None,
 ) -> Conversation:
-    sql = "SELECT * FROM conversations WHERE agent_id = ?"
-    params: list = [agent_id]
+    owner = owner_id or require_owner()
+    sql = "SELECT * FROM conversations WHERE owner_id = ? AND agent_id = ?"
+    params: list = [owner, agent_id]
     for column, value in (("flow_id", flow_id), ("node_id", node_id)):
         if value is None:
             sql += f" AND {column} IS NULL"
@@ -99,7 +105,7 @@ async def find_or_create_conversation(
     if rows:
         return _row_to_conversation(rows[0])
     return await create_conversation(
-        agent_id, flow_id=flow_id, node_id=node_id, title=title
+        agent_id, flow_id=flow_id, node_id=node_id, title=title, owner_id=owner
     )
 
 
@@ -108,9 +114,11 @@ async def list_conversations(
     *,
     flow_id: str | None = None,
     node_id: str | None = None,
+    owner_id: str | None = None,
 ) -> list[Conversation]:
-    where: list[str] = []
-    params: list = []
+    owner = owner_id or require_owner()
+    where: list[str] = ["owner_id = ?"]
+    params: list = [owner]
     if agent_id:
         where.append("agent_id = ?")
         params.append(agent_id)
@@ -127,63 +135,92 @@ async def list_conversations(
     return [_row_to_conversation(row) for row in await db.fetchall(sql, params)]
 
 
-async def get_conversation(conversation_id: str) -> Conversation:
-    row = await db.fetchone("SELECT * FROM conversations WHERE id = ?", (conversation_id,))
+async def get_conversation(
+    conversation_id: str, *, owner_id: str | None = None
+) -> Conversation:
+    owner = owner_id or require_owner()
+    row = await db.fetchone(
+        "SELECT * FROM conversations WHERE id = ? AND owner_id = ?",
+        (conversation_id, owner),
+    )
     if row is None:
         raise ConversationNotFound(f"会话不存在: {conversation_id}")
     return _row_to_conversation(row)
 
 
-async def touch_conversation(conversation_id: str, *, title: str | None = None) -> None:
+async def touch_conversation(
+    conversation_id: str, *, title: str | None = None, owner_id: str | None = None
+) -> None:
+    owner = owner_id or require_owner()
     if title is None:
         await db.execute(
-            "UPDATE conversations SET updated_at = ? WHERE id = ?",
-            (utc_now(), conversation_id),
+            "UPDATE conversations SET updated_at = ? WHERE id = ? AND owner_id = ?",
+            (utc_now(), conversation_id, owner),
         )
     else:
         await db.execute(
-            "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
-            (title, utc_now(), conversation_id),
+            "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+            (title, utc_now(), conversation_id, owner),
         )
 
 
-async def delete_conversation(conversation_id: str) -> None:
-    await get_conversation(conversation_id)
-    await db.execute("DELETE FROM chat_turns WHERE conversation_id = ?", (conversation_id,))
-    await db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+async def delete_conversation(conversation_id: str, *, owner_id: str | None = None) -> None:
+    owner = owner_id or require_owner()
+    await get_conversation(conversation_id, owner_id=owner)
+    await db.execute(
+        "DELETE FROM chat_turns WHERE conversation_id = ? "
+        "AND conversation_id IN (SELECT id FROM conversations WHERE owner_id = ?)",
+        (conversation_id, owner),
+    )
+    await db.execute(
+        "DELETE FROM conversations WHERE id = ? AND owner_id = ?", (conversation_id, owner)
+    )
 
 
-async def add_turn(conversation_id: str, content: str, run_id: str) -> str:
+async def add_turn(
+    conversation_id: str, content: str, run_id: str, *, owner_id: str | None = None
+) -> str:
+    owner = owner_id or require_owner()
+    await get_conversation(conversation_id, owner_id=owner)
     turn_id = f"turn_{uuid.uuid4().hex[:12]}"
     await db.execute(
         "INSERT INTO chat_turns (id, conversation_id, user_content, run_id, created_at) "
         "VALUES (?, ?, ?, ?, ?)",
         (turn_id, conversation_id, content, run_id, utc_now()),
     )
-    await touch_conversation(conversation_id)
+    await touch_conversation(conversation_id, owner_id=owner)
     return turn_id
 
 
-async def turn_count(conversation_id: str) -> int:
+async def turn_count(conversation_id: str, *, owner_id: str | None = None) -> int:
+    owner = owner_id or require_owner()
     row = await db.fetchone(
-        "SELECT COUNT(*) AS n FROM chat_turns WHERE conversation_id = ?", (conversation_id,)
+        "SELECT COUNT(*) AS n FROM chat_turns WHERE conversation_id = ? "
+        "AND conversation_id IN (SELECT id FROM conversations WHERE owner_id = ?)",
+        (conversation_id, owner),
     )
     return int(row["n"]) if row else 0
 
 
-async def _turn_rows(conversation_id: str) -> list:
+async def _turn_rows(conversation_id: str, *, owner_id: str | None = None) -> list:
+    owner = owner_id or require_owner()
     return await db.fetchall(
         "SELECT t.id AS turn_id, t.user_content, t.run_id, t.created_at, "
         "r.status, r.outputs_json, r.error, r.token_usage, r.cost "
-        "FROM chat_turns t LEFT JOIN runs r ON r.id = t.run_id "
-        "WHERE t.conversation_id = ? ORDER BY t.created_at ASC, t.id ASC",
-        (conversation_id,),
+        "FROM chat_turns t "
+        "JOIN conversations c ON c.id = t.conversation_id "
+        "LEFT JOIN runs r ON r.id = t.run_id AND r.owner_id = c.owner_id "
+        "WHERE t.conversation_id = ? AND c.owner_id = ? "
+        "ORDER BY t.created_at ASC, t.id ASC",
+        (conversation_id, owner),
     )
 
 
-async def conversation_messages(conversation_id: str) -> list[ChatMessage]:
+async def conversation_messages(
+    conversation_id: str, *, owner_id: str | None = None
+) -> list[ChatMessage]:
     messages: list[ChatMessage] = []
-    for row in await _turn_rows(conversation_id):
+    for row in await _turn_rows(conversation_id, owner_id=owner_id):
         status = row["status"] or "pending"
         outputs = orjson.loads(row["outputs_json"]) if row["outputs_json"] else None
         content = ""
@@ -223,9 +260,10 @@ async def build_history(
     *,
     max_turns: int = HISTORY_MAX_TURNS,
     max_chars: int = HISTORY_MAX_CHARS,
+    owner_id: str | None = None,
 ) -> str:
     parts: list[str] = []
-    for row in await _turn_rows(conversation_id):
+    for row in await _turn_rows(conversation_id, owner_id=owner_id):
         if (row["status"] or "") != "succeeded":
             continue
         outputs = orjson.loads(row["outputs_json"]) if row["outputs_json"] else None
@@ -243,8 +281,10 @@ async def build_history(
     return text
 
 
-async def list_turns(conversation_id: str) -> list[ChatTurnResult]:
-    rows = await _turn_rows(conversation_id)
+async def list_turns(
+    conversation_id: str, *, owner_id: str | None = None
+) -> list[ChatTurnResult]:
+    rows = await _turn_rows(conversation_id, owner_id=owner_id)
     return [
         ChatTurnResult(
             conversation_id=conversation_id,

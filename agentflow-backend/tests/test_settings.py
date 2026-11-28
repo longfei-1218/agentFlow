@@ -5,9 +5,10 @@ from app.database import db
 from app.services.settings_repo import get_llm_config
 
 
-async def test_default_view_falls_back_to_env(client):
+async def test_default_view_is_current_user_config(client):
     view = (await client.get("/api/settings/llm")).json()
-    assert view["source"] == "env"  # 测试桩设置了 LLM_API_KEY
+    assert view["source"] == "db"  # 测试 fixture 给当前用户写入了一份配置
+    assert view["scope"] == "user"
     assert view["hasApiKey"] is True
     assert view["apiKeyPreview"] == "sk-t…cdef"
     assert view["baseUrl"].startswith("http")
@@ -44,7 +45,7 @@ async def test_put_without_api_key_keeps_existing_key(client):
     assert cleared["configured"] is False
 
 
-async def test_db_config_overrides_env(client):
+async def test_db_config_is_scoped_to_current_user(client):
     await client.put(
         "/api/settings/llm",
         json={"baseUrl": "http://db-wins/v1", "apiKey": "sk-db-key-9999", "model": "db-model"},
@@ -57,9 +58,14 @@ async def test_db_config_overrides_env(client):
 
 
 async def test_db_never_stores_plaintext_api_key(client):
+    from app.services.tenancy import require_owner
+
     await client.put("/api/settings/llm", json={"apiKey": "sk-plaintext-should-not-appear"})
 
-    row = await db.fetchone("SELECT value_json FROM settings WHERE key = 'llm'")
+    row = await db.fetchone(
+        "SELECT value_json FROM settings WHERE owner_id = ? AND key = 'llm'",
+        (require_owner(),),
+    )
     stored = orjson.loads(row["value_json"])
     assert stored["apiKey"].startswith("enc:v1:")
     assert "sk-plaintext-should-not-appear" not in row["value_json"]

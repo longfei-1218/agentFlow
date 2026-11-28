@@ -9,7 +9,8 @@ export interface LlmSettings {
   hasApiKey: boolean;
   apiKeyPreview: string | null;
   configured: boolean;
-  source: "db" | "env" | "none";
+  source: "db" | "none";
+  scope: "user";
   updatedAt: string | null;
 }
 

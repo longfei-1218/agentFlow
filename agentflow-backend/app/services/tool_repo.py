@@ -11,8 +11,9 @@ from app.database import db
 from app.models.tool import BUILTIN_SCHEMAS, ToolCreate, ToolDef, ToolInvocation
 from app.resources import catalog
 from app.services.event_bus import utc_now
+from app.services.tenancy import require_owner
 
-COLS = "id, name, enabled, definition_json, created_at, updated_at"
+COLS = "id, owner_id, name, enabled, definition_json, created_at, updated_at"
 
 
 class ToolNotFound(LookupError):
@@ -52,16 +53,21 @@ def _normalize(payload: ToolCreate) -> ToolCreate:
 
 
 async def list_tools(*, only_enabled: bool = False) -> list[ToolDef]:
-    sql = f"SELECT {COLS} FROM tools"
+    owner = require_owner()
+    sql = f"SELECT {COLS} FROM tools WHERE owner_id = ?"
+    params: list[Any] = [owner]
     if only_enabled:
-        sql += " WHERE enabled = 1"
+        sql += " AND enabled = 1"
     sql += " ORDER BY created_at"
-    rows = await db.fetchall(sql)
+    rows = await db.fetchall(sql, params)
     return [_row_to_tool(row) for row in rows]
 
 
-async def get_tool(tool_id: str) -> ToolDef:
-    row = await db.fetchone(f"SELECT {COLS} FROM tools WHERE id = ?", (tool_id,))
+async def get_tool(tool_id: str, *, owner_id: str | None = None) -> ToolDef:
+    owner = owner_id or require_owner()
+    row = await db.fetchone(
+        f"SELECT {COLS} FROM tools WHERE id = ? AND owner_id = ?", (tool_id, owner)
+    )
     if row is None:
         raise ToolNotFound(f"工具不存在: {tool_id}")
     return _row_to_tool(row)
@@ -75,9 +81,12 @@ async def get_tools_by_ids(tool_ids: list[str]) -> list[ToolDef]:
     return [found[tool_id] for tool_id in dict.fromkeys(tool_ids)]
 
 
-async def create_tool(payload: ToolCreate) -> ToolDef:
+async def create_tool(payload: ToolCreate, *, owner_id: str | None = None) -> ToolDef:
+    owner = owner_id or require_owner()
     payload = _normalize(payload)
-    existing = await db.fetchone("SELECT id FROM tools WHERE name = ?", (payload.name,))
+    existing = await db.fetchone(
+        "SELECT id FROM tools WHERE owner_id = ? AND name = ?", (owner, payload.name)
+    )
     if existing:
         raise ToolNameConflict(f"工具名已存在: {payload.name}")
 
@@ -86,9 +95,10 @@ async def create_tool(payload: ToolCreate) -> ToolDef:
     tool.created_at = now
     tool.updated_at = now
     await db.execute(
-        f"INSERT INTO tools ({COLS}) VALUES (?, ?, ?, ?, ?, ?)",
+        f"INSERT INTO tools ({COLS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
             tool.id,
+            owner,
             tool.name,
             int(tool.enabled),
             orjson.dumps(tool.model_dump()).decode(),
@@ -99,11 +109,16 @@ async def create_tool(payload: ToolCreate) -> ToolDef:
     return tool
 
 
-async def update_tool(tool_id: str, payload: ToolCreate) -> ToolDef:
-    existing = await get_tool(tool_id)
+async def update_tool(
+    tool_id: str, payload: ToolCreate, *, owner_id: str | None = None
+) -> ToolDef:
+    owner = owner_id or require_owner()
+    existing = await get_tool(tool_id, owner_id=owner)
     payload = _normalize(payload)
     if payload.name != existing.name:
-        clash = await db.fetchone("SELECT id FROM tools WHERE name = ?", (payload.name,))
+        clash = await db.fetchone(
+            "SELECT id FROM tools WHERE owner_id = ? AND name = ?", (owner, payload.name)
+        )
         if clash and clash["id"] != tool_id:
             raise ToolNameConflict(f"工具名已存在: {payload.name}")
 
@@ -111,23 +126,30 @@ async def update_tool(tool_id: str, payload: ToolCreate) -> ToolDef:
     tool.created_at = existing.created_at
     tool.updated_at = utc_now()
     await db.execute(
-        "UPDATE tools SET name = ?, enabled = ?, definition_json = ?, updated_at = ? WHERE id = ?",
+        "UPDATE tools SET name = ?, enabled = ?, definition_json = ?, updated_at = ? "
+        "WHERE id = ? AND owner_id = ?",
         (
             tool.name,
             int(tool.enabled),
             orjson.dumps(tool.model_dump()).decode(),
             tool.updated_at,
             tool_id,
+            owner,
         ),
     )
     return tool
 
 
-async def delete_tool(tool_id: str) -> None:
-    deleted = await db.execute("DELETE FROM tools WHERE id = ?", (tool_id,))
+async def delete_tool(tool_id: str, *, owner_id: str | None = None) -> None:
+    owner = owner_id or require_owner()
+    deleted = await db.execute(
+        "DELETE FROM tools WHERE id = ? AND owner_id = ?", (tool_id, owner)
+    )
     if deleted == 0:
         raise ToolNotFound(f"工具不存在: {tool_id}")
-    await db.execute("DELETE FROM tool_invocations WHERE tool_id = ?", (tool_id,))
+    await db.execute(
+        "DELETE FROM tool_invocations WHERE tool_id = ? AND owner_id = ?", (tool_id, owner)
+    )
 
 
 def _rand() -> str:
@@ -136,14 +158,18 @@ def _rand() -> str:
     return uuid.uuid4().hex[:4]
 
 
-async def record_invocation(invocation: ToolInvocation) -> ToolInvocation:
+async def record_invocation(
+    invocation: ToolInvocation, *, owner_id: str | None = None
+) -> ToolInvocation:
+    owner = owner_id or require_owner()
     invocation.created_at = invocation.created_at or utc_now()
     await db.execute(
-        "INSERT INTO tool_invocations (id, tool_id, tool_name, run_id, node_id, args_json, "
+        "INSERT INTO tool_invocations (id, owner_id, tool_id, tool_name, run_id, node_id, args_json, "
         "status, attempts, latency_ms, http_status, result_json, error, idem_key, idem_hit, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             invocation.id,
+            owner,
             invocation.tool_id,
             invocation.tool_name,
             invocation.run_id,
@@ -186,10 +212,11 @@ def _row_to_invocation(row) -> ToolInvocation:
 async def list_invocations(
     *, tool_id: str | None = None, limit: int = 20
 ) -> list[ToolInvocation]:
-    sql = "SELECT * FROM tool_invocations"
-    params: list[Any] = []
+    owner = require_owner()
+    sql = "SELECT * FROM tool_invocations WHERE owner_id = ?"
+    params: list[Any] = [owner]
     if tool_id:
-        sql += " WHERE tool_id = ?"
+        sql += " AND tool_id = ?"
         params.append(tool_id)
     sql += " ORDER BY created_at DESC LIMIT ?"
     params.append(max(1, min(limit, 100)))
@@ -198,9 +225,10 @@ async def list_invocations(
 
 
 async def find_recent_ok_by_idem(idem_key: str, since_iso: str) -> ToolInvocation | None:
+    owner = require_owner()
     row = await db.fetchone(
-        "SELECT * FROM tool_invocations WHERE idem_key = ? AND status = 'ok' "
+        "SELECT * FROM tool_invocations WHERE owner_id = ? AND idem_key = ? AND status = 'ok' "
         "AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
-        (idem_key, since_iso),
+        (owner, idem_key, since_iso),
     )
     return None if row is None else _row_to_invocation(row)

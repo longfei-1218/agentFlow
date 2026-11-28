@@ -12,12 +12,18 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from app.config import settings
+from app.services.tenancy import require_owner
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 
 
 def _root() -> Path:
-    return Path(settings.ARTIFACT_DIR).expanduser().resolve()
+    owner = require_owner()
+    return (
+        Path(settings.ARTIFACT_DIR).expanduser().resolve()
+        / "users"
+        / owner
+    )
 
 
 def _safe_file(filename: str) -> Path:

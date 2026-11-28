@@ -7,6 +7,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from app.config import settings
+from app.services.tenancy import require_owner
 
 BACKEND = pathlib.Path(__file__).resolve().parents[1]
 PARSE_DIR = BACKEND / "resources" / "mcp" / "parse_document"
@@ -191,7 +192,7 @@ async def test_knowledge_documents_land_in_resource_dir(client, monkeypatch, tmp
         )
     ).json()
 
-    kb_dir = tmp_path / "resources" / "users" / "local" / "knowledge" / kb["id"]
+    kb_dir = tmp_path / "resources" / "users" / require_owner() / "knowledge" / kb["id"]
     assert (kb_dir / "manifest.json").is_file()
     content = (kb_dir / "documents" / f"{doc['id']}.md").read_text(encoding="utf-8")
     assert content.startswith("# 退款政策")

@@ -1,8 +1,36 @@
 -- AgentFlow Studio 表结构（按可迁移设计，不用 SQLite 专有语法）
--- 已启用：flows / runs / run_events / settings / tools / tool_invocations / mcp_servers / 知识库 / conversations / chat_turns / agents / 版本表
+-- 多租户：所有业务表都带 owner_id（users.id）；内置资源使用 owner_id='system'
+-- 资源名唯一改为 (owner_id, name)，不同用户可以使用同名工具 / MCP / 知识库
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    phone TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    revoked_at TEXT,
+    user_agent TEXT,
+    ip TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id, expires_at);
 
 CREATE TABLE IF NOT EXISTS flows (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     name TEXT NOT NULL,
     -- version = 发布指针：回滚会把它指回历史版本，发布永远按 MAX(version)+1 追加
     version INTEGER NOT NULL DEFAULT 1,
@@ -14,8 +42,11 @@ CREATE TABLE IF NOT EXISTS flows (
     updated_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_flows_owner ON flows(owner_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     -- v2：flow | agent；target_id 分别对应 flows.id / agents.id
     target_type TEXT NOT NULL DEFAULT 'flow',
     target_id TEXT NOT NULL,
@@ -37,8 +68,9 @@ CREATE TABLE IF NOT EXISTS runs (
     conversation_id TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_runs_target ON runs(target_type, target_id, started_at);
-CREATE INDEX IF NOT EXISTS idx_runs_conv ON runs(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_runs_owner ON runs(owner_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_target ON runs(owner_id, target_type, target_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_runs_conv ON runs(owner_id, conversation_id);
 
 CREATE TABLE IF NOT EXISTS run_events (
     run_id TEXT NOT NULL,
@@ -52,23 +84,30 @@ CREATE TABLE IF NOT EXISTS run_events (
 );
 
 CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    key TEXT NOT NULL,
     value_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (owner_id, key)
 );
 
 CREATE TABLE IF NOT EXISTS tools (
     id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
     -- 整份 ToolDef（含 kind/schema/endpoint/risk/method/headers/body/超时/重试/幂等）都在这里
     definition_json TEXT,
     created_at TEXT,
-    updated_at TEXT
+    updated_at TEXT,
+    UNIQUE(owner_id, name)
 );
+
+CREATE INDEX IF NOT EXISTS idx_tools_owner ON tools(owner_id, created_at);
 
 CREATE TABLE IF NOT EXISTS tool_invocations (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     tool_id TEXT NOT NULL,
     tool_name TEXT NOT NULL,
     run_id TEXT,
@@ -85,21 +124,27 @@ CREATE TABLE IF NOT EXISTS tool_invocations (
     created_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_inv_tool ON tool_invocations(tool_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_inv_idem ON tool_invocations(idem_key, created_at);
+CREATE INDEX IF NOT EXISTS idx_inv_owner ON tool_invocations(owner_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_inv_tool ON tool_invocations(owner_id, tool_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_inv_idem ON tool_invocations(owner_id, idem_key, created_at);
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
     -- 整份 MCPServerDef（含 transport/args/env/cwd/timeout）都在这里
     definition_json TEXT,
     created_at TEXT,
-    updated_at TEXT
+    updated_at TEXT,
+    UNIQUE(owner_id, name)
 );
+
+CREATE INDEX IF NOT EXISTS idx_mcp_owner ON mcp_servers(owner_id, name);
 
 CREATE TABLE IF NOT EXISTS knowledge_bases (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     name TEXT NOT NULL,
     collection TEXT NOT NULL UNIQUE,
     chunk_size INTEGER NOT NULL DEFAULT 400,
@@ -108,8 +153,11 @@ CREATE TABLE IF NOT EXISTS knowledge_bases (
     doc_count INTEGER NOT NULL DEFAULT 0,
     chunk_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT,
-    updated_at TEXT
+    updated_at TEXT,
+    UNIQUE(owner_id, name)
 );
+
+CREATE INDEX IF NOT EXISTS idx_kb_owner ON knowledge_bases(owner_id, created_at);
 
 CREATE TABLE IF NOT EXISTS kb_documents (
     id TEXT PRIMARY KEY,
@@ -135,17 +183,21 @@ CREATE INDEX IF NOT EXISTS idx_chunks_kb ON kb_chunks(kb_id);
 
 CREATE TABLE IF NOT EXISTS eval_sets (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     name TEXT NOT NULL,
     cases_json TEXT NOT NULL,
     rubric_version TEXT NOT NULL DEFAULT 'v1',
     created_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_eval_owner ON eval_sets(owner_id, created_at);
+
 -- R6 质量体系落地时再按实际指标重建 eval_results / eval_trials
 
 -- R5.1 对话模式：一个会话绑定一个流程；助手回复不单独落表，按 run_id 从 runs 还原
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     flow_id TEXT,
     node_id TEXT,
@@ -154,8 +206,10 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_conversations_owner
+    ON conversations(owner_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_conversations_scope
-    ON conversations(agent_id, flow_id, node_id, updated_at DESC);
+    ON conversations(owner_id, agent_id, flow_id, node_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS chat_turns (
     id TEXT PRIMARY KEY,
@@ -168,9 +222,10 @@ CREATE TABLE IF NOT EXISTS chat_turns (
 
 CREATE INDEX IF NOT EXISTS idx_chat_turns_conv ON chat_turns(conversation_id, created_at);
 
--- v2：Agent 是全局资源，整份定义（变量/提示词/资源/模型/输出）存 JSON
+-- v2：Agent 是用户私有资源，整份定义（变量/提示词/资源/模型/输出）存 JSON
 CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     definition_json TEXT NOT NULL,
@@ -182,11 +237,12 @@ CREATE TABLE IF NOT EXISTS agents (
     updated_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_agents_updated ON agents(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agents_owner ON agents(owner_id, updated_at DESC);
 
 -- R6.0 版本层：只追加、不可变；草稿层被覆盖不影响这里的快照
 CREATE TABLE IF NOT EXISTS agent_versions (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
     version INTEGER NOT NULL,
     config_hash TEXT NOT NULL,
@@ -200,10 +256,14 @@ CREATE TABLE IF NOT EXISTS agent_versions (
     created_at TEXT NOT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_versions ON agent_versions(agent_id, version);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_versions
+    ON agent_versions(owner_id, agent_id, version);
+CREATE INDEX IF NOT EXISTS idx_agent_versions_owner
+    ON agent_versions(owner_id, agent_id, version DESC);
 
 CREATE TABLE IF NOT EXISTS flow_versions (
     id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
     flow_id TEXT NOT NULL,
     version INTEGER NOT NULL,
     config_hash TEXT NOT NULL,
@@ -217,6 +277,7 @@ CREATE TABLE IF NOT EXISTS flow_versions (
     created_at TEXT NOT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_versions ON flow_versions(flow_id, version);
-
-
+CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_versions
+    ON flow_versions(owner_id, flow_id, version);
+CREATE INDEX IF NOT EXISTS idx_flow_versions_owner
+    ON flow_versions(owner_id, flow_id, version DESC);

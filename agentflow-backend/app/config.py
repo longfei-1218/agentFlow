@@ -13,12 +13,15 @@ class Settings(BaseSettings):
     ARTIFACT_DIR: str = "./data/artifacts"
     # 外部上传资源目录：staging 与 users/<owner>/{mcp,http_tools,knowledge}
     RESOURCE_DATA_DIR: str = "./data/resources"
-    RESOURCE_OWNER_ID: str = "local"
 
-    # LLM（B2 起真正调用；也可通过 /api/settings/llm 在运行时覆盖）
+    # LLM 不再有项目级 Key：Key 只存当前用户 settings，未配置时直接拒绝运行。
+    # 这两项只是新用户设置表单的默认值，不会作为可用凭据。
     LLM_BASE_URL: str = "https://api.openai.com/v1"
-    LLM_API_KEY: str = ""
     LLM_DEFAULT_MODEL: str = "gpt-4o-mini"
+
+    # 会话 Cookie；生产 HTTPS 必须设 AUTH_COOKIE_SECURE=true
+    AUTH_COOKIE_SECURE: bool = False
+    AUTH_COOKIE_SAMESITE: str = "lax"
 
     # 执行引擎
     MAX_STEPS: int = 8      # 一次运行里允许的 LLM 调用次数上限（防无限自我循环）

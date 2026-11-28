@@ -18,6 +18,7 @@ from app.services.flow_service import validate_flow_runtime
 from app.services.run_manager import run_manager
 from app.services.run_repo import max_seq
 from app.services.settings_repo import get_llm_config
+from app.services.tenancy import require_owner
 
 router = APIRouter(prefix="/flows", tags=["flows"])
 
@@ -76,13 +77,17 @@ def _legacy_flow_response() -> JSONResponse:
 
 @router.get("", response_model=list[Flow])
 async def list_flows():
-    rows = await db.fetchall("SELECT * FROM flows ORDER BY updated_at DESC")
+    owner = require_owner()
+    rows = await db.fetchall(
+        "SELECT * FROM flows WHERE owner_id = ? ORDER BY updated_at DESC", (owner,)
+    )
     return [row_to_flow(row) for row in rows]
 
 
 @router.post("", response_model=Flow, status_code=status.HTTP_201_CREATED)
 async def create_flow(payload: FlowCreate):
     """未传 nodes 时生成默认三节点流程；显式传空数组则尊重调用方意图（建空白画布）。"""
+    owner = require_owner()
     now = _now()
     nodes = payload.nodes if payload.nodes is not None else [
         FlowNode.model_validate(node) for node in _DEFAULT_FLOW["nodes"]
@@ -106,10 +111,11 @@ async def create_flow(payload: FlowCreate):
     draft_hash = version_repo.flow_config_hash(flow)
     flow = flow.model_copy(update={"draft_hash": draft_hash})
     await db.execute(
-        "INSERT INTO flows (id, name, version, draft_hash, published_hash, dsl_json, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO flows (id, owner_id, name, version, draft_hash, published_hash, dsl_json, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             flow.id,
+            owner,
             flow.name,
             flow.version,
             draft_hash,
@@ -273,7 +279,10 @@ async def rollback_flow(flow_id: str, payload: RollbackRequest):
 
 @router.delete("/{flow_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_flow(flow_id: str):
-    deleted = await db.execute("DELETE FROM flows WHERE id = ?", (flow_id,))
+    owner = require_owner()
+    deleted = await db.execute(
+        "DELETE FROM flows WHERE id = ? AND owner_id = ?", (flow_id, owner)
+    )
     if deleted == 0:
         raise HTTPException(status_code=404, detail=f"流程不存在: {flow_id}")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -326,11 +335,12 @@ async def start_run(flow_id: str, payload: dict | None = None):
         started_at=utc_now(),
     )
     await db.execute(
-        "INSERT INTO runs (id, target_type, target_id, target_version, version_mode, "
+        "INSERT INTO runs (id, owner_id, target_type, target_id, target_version, version_mode, "
         "manifest_json, status, inputs_json, state_json, token_usage, cost, started_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             run.id,
+            require_owner(),
             run.target_type,
             run.target_id,
             run.target_version,

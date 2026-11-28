@@ -27,7 +27,7 @@ export function Sidebar() {
         </div>
         <div>
           <div className="text-[14px] font-semibold text-white">AgentFlow</div>
-          <div className="text-[11px] text-slate-400">Studio · 本地原型</div>
+          <div className="text-[11px] text-slate-400">Studio · 多用户工作台</div>
         </div>
       </div>
 
@@ -56,7 +56,7 @@ export function Sidebar() {
       </nav>
 
       <div className="px-4 py-3 border-t border-side-hover text-[11px] text-slate-500">
-        单用户本地原型 · v1.1
+        账号隔离 · v1.1
       </div>
     </aside>
   );

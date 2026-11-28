@@ -23,6 +23,7 @@ from app.models.tool import ToolCreate
 from app.resources import catalog
 from app.services import knowledge_repo, mcp_client, mcp_repo, tool_repo
 from app.services.event_bus import utc_now
+from app.services.tenancy import require_owner
 
 MAX_ZIP_BYTES = 100 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
@@ -40,7 +41,7 @@ def _base() -> Path:
 
 
 def _owner() -> str:
-    return (settings.RESOURCE_OWNER_ID or "local").strip() or "local"
+    return require_owner()
 
 
 def _staging_dir() -> Path:

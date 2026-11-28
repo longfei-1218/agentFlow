@@ -1,8 +1,8 @@
 ﻿# agentFlow · AgentFlow Studio
 
-本地单用户 Web 端 Agent 编排平台。全局 Agent 库定义提示词、变量、模型、工具 / MCP / 知识库；Flow v2 只用六类编排节点引用 Agent，运行过程通过 SSE 实时展示 token、工具调用、审批与指标。
+多用户 Web 端 Agent 编排平台。每个账号拥有自己的 Agent 库、Flow、运行记录、工具 / MCP / 知识库和 LLM Key；Flow v2 只用六类编排节点引用 Agent，运行过程通过 SSE 实时展示 token、工具调用、审批与指标。
 
-当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 84 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent 和两 Agent 串联。
+当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 90 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent 和两 Agent 串联。
 
 ---
 
@@ -24,7 +24,9 @@ docs/
 
 ## 核心口径
 
-- **Agent 是全局可复用资源**：`AgentCreate {name, description, variables, prompt{system,template}, resources, model, output}`。流程节点只存 `agentId`；运行使用「当前保存的版本」，发布只负责生成不可变快照与版本绑定。
+- **账号与租户**：手机号 + 密码注册/登录；HttpOnly 会话 Cookie；所有业务表带 `owner_id`，跨账号访问统一 404。Agent / Flow / Run / 会话 / 版本 / 工具 / MCP / 知识库默认私有，不先做分享或公开只读。
+- **LLM Key 按用户**：项目级 `LLM_API_KEY` 已移除；每个账号在自己的「模型设置」里配置，Key 加密后存该用户自己的 `settings` 行，未配置时运行会被 409 拦下。
+- **Agent 是账号内可复用资源**：`AgentCreate {name, description, variables, prompt{system,template}, resources, model, output}`。流程节点只存 `agentId`；运行使用「当前保存的版本」，发布只负责生成不可变快照与版本绑定。
 - **Agent 可以零变量**：`variables=[]` 合法。新建 Agent 默认零变量；Agent 直聊时用户消息会追加到模板末尾，不会静默丢弃。_这是步骤 5 前取消的限制。_
 - **Flow v2 只有六类节点**：`start / agent / condition / loop / human / end`。`dslVersion=2`；旧 DSL 在 update / publish / validate / run 四个入口返回 `422 FLOW_DSL_LEGACY`。
 
@@ -77,6 +79,7 @@ npm run dev
 
 | 路由 | 用途 |
 |---|---|
+| `/login` `/register` | 手机号注册 / 登录；登录后进入自己的工作台 |
 | `/agents` | Agent 库：新建、编辑、对话、删除；卡片显示变量数与资源徽标 |
 | `/agents/:id` | Agent 编辑器：变量、system/template、资源导入、模型、输出契约 |
 | `/agents/:id/chat` | Agent 直聊或流程节点作用域对话；支持 `?flowId=&nodeId=` |
@@ -87,11 +90,17 @@ npm run dev
 | `/runs/:id` | 回放：事件时序、节点耗时、审批卡 |
 | `/tools` `/mcp` `/knowledge` `/eval` | 工具、MCP、知识库、评测页 |
 
-模型设置：右上角填 Base URL / 默认模型 / API Key，Key 加密后存库并只回脱敏预览；未配置时运行 Agent 流程会返回 409 `LLM_NOT_CONFIGURED`。本地加密密钥默认在 `agentflow-backend/data/.secret.key`（已被 Git 忽略），备份数据库时不要把这个密钥一起对外分发；生产环境可用 `LLM_ENCRYPTION_KEY` 环境变量替代。
+模型设置：右上角填 Base URL / 默认模型 / API Key，只作用于当前账号；Key 加密后存库并只回脱敏预览，不再读取 `.env` 的 `LLM_API_KEY`。未配置时运行 Agent 流程会返回 409 `LLM_NOT_CONFIGURED`。本地加密密钥默认在 `agentflow-backend/data/.secret.key`（已被 Git 忽略），备份数据库时不要把这个密钥一起对外分发；生产环境可用 `LLM_ENCRYPTION_KEY` 环境变量替代。
 
 ---
 
 ## API 速览
+
+**Auth**
+
+- `POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`
+- `GET /api/auth/me`
+- 业务 API 未登录统一 `401`；跨账号资源统一 `404`
 
 **Agent**
 
@@ -132,7 +141,7 @@ npm run dev
 ```powershell
 cd agentflow-backend
 .venv\Scripts\python.exe -m pytest
-# 期望 84 passed
+# 期望 90 passed
 
 cd ..\agentflow-frontend
 node node_modules\typescript\bin\tsc --noEmit
@@ -152,6 +161,8 @@ cd agentflow-backend
 
 ## 已知限制
 
+- 当前是手机号 + 密码账号，没有短信验证码、找回密码和登录失败锁定；公网发布前需要补短信服务与限流。
+- 会话 Cookie 的 CSRF 依赖 `SameSite=Lax`；生产 HTTPS 必须设置 `AUTH_COOKIE_SECURE=true`。
 - `inputMap` 只校验路径可解析，不限制只能引用直接上游。
 - Agent 资源逐条添加，MCP 工具靠探测勾选，没有批量导入。
 - 运行历史不支持按名称搜索。

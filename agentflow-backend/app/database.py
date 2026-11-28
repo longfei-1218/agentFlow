@@ -127,6 +127,51 @@ async def _drop_columns(conn: aiosqlite.Connection, table: str, columns: set[str
             await conn.execute(f"ALTER TABLE {table} DROP COLUMN {name}")
 
 
+_TENANT_TABLES = (
+    "agents",
+    "flows",
+    "runs",
+    "conversations",
+    "agent_versions",
+    "flow_versions",
+    "tools",
+    "tool_invocations",
+    "mcp_servers",
+    "knowledge_bases",
+    "eval_sets",
+)
+
+
+async def _ensure_tenant_columns(conn: aiosqlite.Connection) -> None:
+    """给旧库补 owner_id；老数据没有任何用户归属，留在 '' 下不可见。"""
+    for table in _TENANT_TABLES:
+        await _ensure_columns(conn, table, {"owner_id": "TEXT NOT NULL DEFAULT ''"})
+
+
+async def _rebuild_settings_for_users(conn: aiosqlite.Connection) -> None:
+    """把旧的全局 settings(key PK) 重建为 (owner_id, key) 复合主键。
+
+    用户明确要求删除项目级全局 LLM Key，因此旧 settings 不迁移；
+    只保留一个空表，后续所有配置都按当前用户写入。
+    """
+    existing = await _column_names(conn, "settings")
+    if "owner_id" in existing:
+        return
+
+    await conn.execute("ALTER TABLE settings RENAME TO settings_legacy")
+    await conn.execute(
+        "CREATE TABLE settings ("
+        "owner_id TEXT NOT NULL,"
+        "key TEXT NOT NULL,"
+        "value_json TEXT NOT NULL,"
+        "updated_at TEXT NOT NULL,"
+        "PRIMARY KEY (owner_id, key)"
+        ")"
+    )
+    # 旧表只含全局配置，按用户要求丢弃，不做归属猜测
+    await conn.execute("DROP TABLE settings_legacy")
+
+
 async def _backfill_legacy_resource_definitions(conn: aiosqlite.Connection) -> None:
     """删除冗余列之前，把只有列、没有 definition_json 的历史行补成完整定义。
 
@@ -184,37 +229,6 @@ async def _backfill_legacy_resource_definitions(conn: aiosqlite.Connection) -> N
                 "UPDATE mcp_servers SET definition_json = ? WHERE id = ?",
                 (json.dumps(payload, ensure_ascii=False), row[0]),
             )
-
-
-async def _encrypt_legacy_llm_key(conn: aiosqlite.Connection) -> None:
-    """把旧库 settings.llm 里的明文 apiKey 就地加密。
-
-    只处理一次；已经是 `enc:v1:` 的值原样保留。加密模块延迟导入，
-    避免 database 与 services 之间形成循环依赖。
-    """
-    from app.services.secret_store import encrypt_secret, is_encrypted
-
-    cursor = await conn.execute(
-        "SELECT value_json FROM settings WHERE key = 'llm'"
-    )
-    try:
-        row = await cursor.fetchone()
-    finally:
-        await cursor.close()
-    if row is None:
-        return
-    try:
-        value = json.loads(row[0] or "{}")
-    except (json.JSONDecodeError, TypeError):
-        return
-    key = str(value.get("apiKey") or "")
-    if not key or is_encrypted(key):
-        return
-    value["apiKey"] = encrypt_secret(key)
-    await conn.execute(
-        "UPDATE settings SET value_json = ? WHERE key = 'llm'",
-        (json.dumps(value, ensure_ascii=False),),
-    )
 
 
 async def _portable_mcp_definitions(conn: aiosqlite.Connection) -> None:
@@ -330,8 +344,11 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     await _drop_columns(conn, "tools", {"kind", "schema_json", "endpoint", "risk"})
     await _drop_columns(conn, "mcp_servers", {"transport", "command_or_url"})
 
-    # 安全迁移：明文 LLM key -> 加密；仓库内绝对路径 -> 可移植占位符
-    await _encrypt_legacy_llm_key(conn)
+    # 多租户：旧库补 owner_id；settings 从全局 key 改为按用户复合主键
+    await _ensure_tenant_columns(conn)
+    await _rebuild_settings_for_users(conn)
+
+    # 安全迁移：仓库内绝对路径 -> 可移植占位符
     await _portable_mcp_definitions(conn)
 
     # eval_results / eval_trials 零数据、零读写；R6 按实际指标重建
@@ -341,7 +358,10 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
 
 async def init_db() -> None:
     await db.connect()
-    # 版本表就绪后再登记老数据基线；这里延迟导入，避免 database ↔ version_repo 循环
+    # 基线回填是按用户执行的；应用启动时没有当前用户，跳过。
+    # 测试与迁移脚本会在设置 owner 上下文后显式调用 backfill_baselines()。
+    from app.services import tenancy
     from app.services.version_repo import backfill_baselines
 
-    await backfill_baselines()
+    if tenancy.owner_id():
+        await backfill_baselines()

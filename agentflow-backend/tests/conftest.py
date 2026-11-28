@@ -6,8 +6,12 @@ import pytest_asyncio
 from app.config import settings
 from app.database import db
 from app.main import app
+from app.services import auth_repo, settings_repo, tenancy
 from app.services.event_bus import event_bus
 from app.services.llm import LLMDelta
+
+TEST_PHONE = "13800138000"
+TEST_PASSWORD = "test-password-123"
 
 
 @pytest_asyncio.fixture
@@ -26,8 +30,21 @@ async def client(tmp_path, monkeypatch):
     await run_manager.shutdown()
     _reset_locks()
 
+    # 测试默认用户：直接建号 + 会话，避免每个用例都跑一次登录的哈希开销。
+    user = await auth_repo.create_user(TEST_PHONE, TEST_PASSWORD)
+    token, _expires = await auth_repo.create_session(user.id)
+    owner_token = tenancy.set_current_owner(user.id)
+    await settings_repo.save_llm_config(
+        {
+            "baseUrl": "http://llm.test/v1",
+            "apiKey": "sk-test-1234567890abcdef",
+            "model": "test-model",
+        }
+    )
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        http.cookies.set(auth_repo.SESSION_COOKIE, token)
         yield http
 
     # 必须在关库之前收尾：否则执行器会在「数据库尚未初始化」的异常里结束，
@@ -36,6 +53,7 @@ async def client(tmp_path, monkeypatch):
     await db.close()
     event_bus._seq.clear()
     _reset_sse_status()
+    tenancy.reset_current_owner(owner_token)
 
 
 def _reset_locks() -> None:
@@ -62,7 +80,6 @@ def stub_llm(monkeypatch):
     loop.py 是 `from ... import stream_completion`，所以补丁必须打在执行器模块上，
     打 app.services.llm 是无效的（这点踩过）。
     """
-    monkeypatch.setattr(settings, "LLM_API_KEY", "sk-test-1234567890abcdef")
     monkeypatch.setattr(settings, "RUNNER", "loop")
 
     async def fake_stream(config, messages, *, model=None, temperature=None, max_tokens=None, tools=None):

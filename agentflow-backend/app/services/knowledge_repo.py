@@ -17,6 +17,7 @@ from app.models.knowledge import (
 from app.resources import knowledge_store
 from app.services import knowledge_rag
 from app.services.event_bus import utc_now
+from app.services.tenancy import require_owner
 
 
 class KBNotFound(LookupError):
@@ -47,7 +48,10 @@ def _row_to_kb(row) -> KnowledgeBase:
 
 
 async def list_kbs() -> list[KnowledgeBase]:
-    rows = await db.fetchall("SELECT * FROM knowledge_bases ORDER BY created_at, name")
+    owner = require_owner()
+    rows = await db.fetchall(
+        "SELECT * FROM knowledge_bases WHERE owner_id = ? ORDER BY created_at, name", (owner,)
+    )
     items = [_row_to_kb(row) for row in rows]
     # 老库第一次被列出时补一份资源目录 manifest，之后文档就有了可读的源文件
     for kb in items:
@@ -58,15 +62,24 @@ async def list_kbs() -> list[KnowledgeBase]:
     return items
 
 
-async def get_kb(kb_id: str) -> KnowledgeBase:
-    row = await db.fetchone("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,))
+async def get_kb(kb_id: str, *, owner_id: str | None = None) -> KnowledgeBase:
+    owner = owner_id or require_owner()
+    row = await db.fetchone(
+        "SELECT * FROM knowledge_bases WHERE id = ? AND owner_id = ?", (kb_id, owner)
+    )
     if row is None:
         raise KBNotFound(f"知识库不存在: {kb_id}")
     return _row_to_kb(row)
 
 
-async def create_kb(payload: KnowledgeBaseCreate) -> KnowledgeBase:
-    clash = await db.fetchone("SELECT id FROM knowledge_bases WHERE name = ?", (payload.name,))
+async def create_kb(
+    payload: KnowledgeBaseCreate, *, owner_id: str | None = None
+) -> KnowledgeBase:
+    owner = owner_id or require_owner()
+    clash = await db.fetchone(
+        "SELECT id FROM knowledge_bases WHERE owner_id = ? AND name = ?",
+        (owner, payload.name),
+    )
     if clash:
         raise KBNameConflict(f"知识库名称已存在: {payload.name}")
 
@@ -82,10 +95,12 @@ async def create_kb(payload: KnowledgeBaseCreate) -> KnowledgeBase:
         updated_at=now,
     )
     await db.execute(
-        "INSERT INTO knowledge_bases (id, name, collection, chunk_size, overlap, embedding_model, "
-        "doc_count, chunk_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO knowledge_bases (id, owner_id, name, collection, chunk_size, overlap, "
+        "embedding_model, doc_count, chunk_count, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             kb.id,
+            owner,
             kb.name,
             kb.collection,
             kb.chunk_size,
@@ -104,23 +119,33 @@ async def create_kb(payload: KnowledgeBaseCreate) -> KnowledgeBase:
     return kb
 
 
-async def update_kb(kb_id: str, payload: KnowledgeBaseCreate) -> KnowledgeBase:
-    existing = await get_kb(kb_id)
+async def update_kb(
+    kb_id: str, payload: KnowledgeBaseCreate, *, owner_id: str | None = None
+) -> KnowledgeBase:
+    owner = owner_id or require_owner()
+    existing = await get_kb(kb_id, owner_id=owner)
     if payload.name != existing.name:
-        clash = await db.fetchone("SELECT id FROM knowledge_bases WHERE name = ?", (payload.name,))
+        clash = await db.fetchone(
+            "SELECT id FROM knowledge_bases WHERE owner_id = ? AND name = ?",
+            (owner, payload.name),
+        )
         if clash and clash["id"] != kb_id:
             raise KBNameConflict(f"知识库名称已存在: {payload.name}")
-    now = utc_now()
     await db.execute(
-        "UPDATE knowledge_bases SET name = ?, chunk_size = ?, overlap = ? WHERE id = ?",
-        (payload.name, payload.chunk_size, payload.overlap, kb_id),
+        "UPDATE knowledge_bases SET name = ?, chunk_size = ?, overlap = ? "
+        "WHERE id = ? AND owner_id = ?",
+        (payload.name, payload.chunk_size, payload.overlap, kb_id, owner),
     )
-    return await get_kb(kb_id)
+    return await get_kb(kb_id, owner_id=owner)
 
 
-async def delete_kb(kb_id: str) -> None:
+async def delete_kb(kb_id: str, *, owner_id: str | None = None) -> None:
+    owner = owner_id or require_owner()
+    await get_kb(kb_id, owner_id=owner)
     async with db.transaction() as conn:
-        cursor = await conn.execute("DELETE FROM knowledge_bases WHERE id = ?", (kb_id,))
+        cursor = await conn.execute(
+            "DELETE FROM knowledge_bases WHERE id = ? AND owner_id = ?", (kb_id, owner)
+        )
         deleted = cursor.rowcount
         await cursor.close()
         if deleted == 0:
@@ -216,6 +241,7 @@ async def list_documents(kb_id: str) -> list[KBDocument]:
 
 
 async def delete_document(kb_id: str, doc_id: str) -> None:
+    await get_kb(kb_id)
     async with db.transaction() as conn:
         # 先删子表再删主表：kb_chunks 通过 doc_id 外键引用 kb_documents，
         # 反过来删会撞 FOREIGN KEY 约束（本地是 PRAGMA foreign_keys=ON）

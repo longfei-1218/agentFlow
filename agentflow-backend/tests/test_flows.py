@@ -3,6 +3,7 @@ import orjson
 
 from app.database import db
 from app.models.flow import Flow
+from app.services.tenancy import require_owner
 from helpers import create_flow, edge, node
 
 
@@ -17,9 +18,11 @@ async def _insert_legacy_flow() -> str:
         updated_at="2026-01-01T00:00:00+00:00",
     )
     await db.execute(
-        "INSERT INTO flows (id, name, version, dsl_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO flows (id, owner_id, name, version, dsl_json, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
             flow.id,
+            require_owner(),
             flow.name,
             flow.version,
             orjson.dumps(flow.model_dump()).decode(),

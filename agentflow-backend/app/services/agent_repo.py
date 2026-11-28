@@ -6,6 +6,7 @@ import orjson
 from app.database import db
 from app.models.agent import Agent, AgentCreate
 from app.services.event_bus import utc_now
+from app.services.tenancy import require_owner
 from app.services.version_repo import agent_config_hash
 
 
@@ -27,7 +28,8 @@ def _row_to_agent(row) -> Agent:
     )
 
 
-async def create_agent(payload: AgentCreate) -> Agent:
+async def create_agent(payload: AgentCreate, *, owner_id: str | None = None) -> Agent:
+    owner = owner_id or require_owner()
     now = utc_now()
     draft_hash = agent_config_hash(payload)
     agent = Agent(
@@ -40,11 +42,12 @@ async def create_agent(payload: AgentCreate) -> Agent:
         **payload.model_dump(by_alias=True),
     )
     await db.execute(
-        "INSERT INTO agents (id, name, description, definition_json, published_version, "
+        "INSERT INTO agents (id, owner_id, name, description, definition_json, published_version, "
         "draft_hash, published_hash, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             agent.id,
+            owner,
             agent.name,
             agent.description,
             orjson.dumps(payload.model_dump(by_alias=True)).decode(),
@@ -58,26 +61,36 @@ async def create_agent(payload: AgentCreate) -> Agent:
     return agent
 
 
-async def list_agents() -> list[Agent]:
-    rows = await db.fetchall("SELECT * FROM agents ORDER BY updated_at DESC, id DESC")
+async def list_agents(*, owner_id: str | None = None) -> list[Agent]:
+    owner = owner_id or require_owner()
+    rows = await db.fetchall(
+        "SELECT * FROM agents WHERE owner_id = ? ORDER BY updated_at DESC, id DESC",
+        (owner,),
+    )
     return [_row_to_agent(row) for row in rows]
 
 
-async def get_agent(agent_id: str) -> Agent:
-    row = await db.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
+async def get_agent(agent_id: str, *, owner_id: str | None = None) -> Agent:
+    owner = owner_id or require_owner()
+    row = await db.fetchone(
+        "SELECT * FROM agents WHERE id = ? AND owner_id = ?", (agent_id, owner)
+    )
     if row is None:
         raise AgentNotFound(f"Agent 不存在: {agent_id}")
     return _row_to_agent(row)
 
 
-async def update_agent(agent_id: str, payload: AgentCreate) -> Agent:
-    await get_agent(agent_id)
+async def update_agent(
+    agent_id: str, payload: AgentCreate, *, owner_id: str | None = None
+) -> Agent:
+    owner = owner_id or require_owner()
+    await get_agent(agent_id, owner_id=owner)
     now = utc_now()
     definition = payload.model_dump(by_alias=True)
     # 草稿指纹变更只影响「是否有未发布改动」，不改变发布指针
     await db.execute(
         "UPDATE agents SET name = ?, description = ?, definition_json = ?, draft_hash = ?, "
-        "updated_at = ? WHERE id = ?",
+        "updated_at = ? WHERE id = ? AND owner_id = ?",
         (
             payload.name,
             payload.description,
@@ -85,11 +98,13 @@ async def update_agent(agent_id: str, payload: AgentCreate) -> Agent:
             agent_config_hash(payload),
             now,
             agent_id,
+            owner,
         ),
     )
-    return await get_agent(agent_id)
+    return await get_agent(agent_id, owner_id=owner)
 
 
-async def delete_agent(agent_id: str) -> None:
-    await get_agent(agent_id)
-    await db.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+async def delete_agent(agent_id: str, *, owner_id: str | None = None) -> None:
+    owner = owner_id or require_owner()
+    await get_agent(agent_id, owner_id=owner)
+    await db.execute("DELETE FROM agents WHERE id = ? AND owner_id = ?", (agent_id, owner))

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.config import settings
 from app.models.knowledge import KBDocument, KnowledgeBase
+from app.services.tenancy import require_owner
 
 
 def _root() -> Path:
@@ -15,7 +16,7 @@ def _root() -> Path:
 
 
 def _owner() -> str:
-    return (settings.RESOURCE_OWNER_ID or "local").strip() or "local"
+    return require_owner()
 
 
 def kb_dir(kb_id: str) -> Path:

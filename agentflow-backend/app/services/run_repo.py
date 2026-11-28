@@ -4,6 +4,7 @@ from fastapi import HTTPException
 
 from app.database import db
 from app.models.run import Run, RunStatus
+from app.services.tenancy import require_owner
 
 TERMINAL_STATUSES = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
 
@@ -44,23 +45,27 @@ def row_to_run(row) -> Run:
     )
 
 
-async def load_run(run_id: str) -> Run:
-    row = await db.fetchone("SELECT * FROM runs WHERE id = ?", (run_id,))
+async def load_run(run_id: str, *, owner_id: str | None = None) -> Run:
+    owner = owner_id or require_owner()
+    row = await db.fetchone(
+        "SELECT * FROM runs WHERE id = ? AND owner_id = ?", (run_id, owner)
+    )
     if row is None:
         raise HTTPException(status_code=404, detail=f"运行不存在: {run_id}")
     return row_to_run(row)
 
 
-async def update_run(run_id: str, **fields) -> None:
+async def update_run(run_id: str, *, owner_id: str | None = None, **fields) -> None:
     unknown = set(fields) - WRITABLE_FIELDS
     if unknown:
         raise ValueError(f"不允许写入的列: {sorted(unknown)}")
     if not fields:
         return
+    owner = owner_id or require_owner()
     assignments = ", ".join(f"{key} = ?" for key in fields)
     await db.execute(
-        f"UPDATE runs SET {assignments} WHERE id = ?",
-        [*fields.values(), run_id],
+        f"UPDATE runs SET {assignments} WHERE id = ? AND owner_id = ?",
+        [*fields.values(), run_id, owner],
     )
 
 

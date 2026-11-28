@@ -1,6 +1,7 @@
 import { useRef } from "react";
-import { Download, FileUp, Plus, Settings } from "lucide-react";
+import { Download, FileUp, LogOut, Plus, Settings } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "@/auth/AuthContext";
 import { flowsApi } from "@/api/flows";
 import { useFlowStore } from "@/store/flowStore";
 import { useNodeTypeStore } from "@/store/nodeTypeStore";
@@ -31,6 +32,7 @@ export function Topbar() {
   const engine = useNodeTypeStore((s) => s.engine);
   const openSettings = useSettingsStore((s) => s.openModal);
   const configured = useLlmConfigured();
+  const { user, logout } = useAuth();
   const isFlowRoute = location.pathname.startsWith("/flows");
   const isEditor = /^\/flows\/[^/]+/.test(location.pathname);
 
@@ -81,8 +83,22 @@ export function Topbar() {
             未配置模型
           </button>
         )}
-        <button className="btn" onClick={openSettings} title="配置 LLM Base URL / Key / 默认模型">
+        <button className="btn" onClick={openSettings} title="配置当前账号的 LLM Base URL / Key / 默认模型">
           <Settings size={14} className="inline mr-1.5 -mt-0.5" />模型设置
+        </button>
+        {user && (
+          <span className="chip !text-ink-2" title={`当前账号：${user.phoneMasked}`}>
+            {user.phoneMasked}
+          </span>
+        )}
+        <button
+          className="btn"
+          title="退出登录"
+          onClick={() => {
+            void logout().then(() => window.location.assign("/login"));
+          }}
+        >
+          <LogOut size={14} className="inline mr-1.5 -mt-0.5" />退出
         </button>
 
         {isFlowRoute && (

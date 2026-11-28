@@ -18,6 +18,7 @@ from app.models.version import PublishState, ResourceVersionState, VersionDetail
 from app.services import knowledge_repo, mcp_repo, tool_repo
 from app.services.code_meta import git_meta
 from app.services.event_bus import utc_now
+from app.services.tenancy import require_owner
 
 # 语义指纹排除的字段：改名、改描述、拖动画布都不应该产生「新版本」
 _AGENT_KEEP = ("variables", "prompt", "resources", "model", "output")
@@ -198,6 +199,7 @@ async def build_manifest(
     return {
         "schemaVersion": 1,
         "kind": kind,
+        "ownerId": require_owner(),
         "resourceId": resource_id,
         "version": version,
         "publishedAt": utc_now(),
@@ -213,21 +215,26 @@ async def build_manifest(
 # ---------- 发布 ----------
 
 
-async def _latest_version(kind: str, resource_id: str) -> dict[str, Any] | None:
+async def _latest_version(
+    kind: str, resource_id: str, *, owner_id: str | None = None
+) -> dict[str, Any] | None:
+    owner = owner_id or require_owner()
     table, column = (
         ("agent_versions", "agent_id") if kind == "agent" else ("flow_versions", "flow_id")
     )
     row = await db.fetchone(
-        f"SELECT * FROM {table} WHERE {column} = ? ORDER BY version DESC LIMIT 1",
-        (resource_id,),
+        f"SELECT * FROM {table} WHERE owner_id = ? AND {column} = ? "
+        "ORDER BY version DESC LIMIT 1",
+        (owner, resource_id),
     )
     return None if row is None else dict(row)
 
 
 async def publish_agent(agent: Agent, *, name: str, note: str = "") -> VersionDetail:
     """发布不检查内容是否有改动：允许对同一配置再发一版（版本名用于区分场景）。"""
+    owner = require_owner()
     config_hash = agent_config_hash(agent)
-    latest = await _latest_version("agent", agent.id)
+    latest = await _latest_version("agent", agent.id, owner_id=owner)
     version = (int(latest["version"]) + 1) if latest else 1
     manifest = await build_manifest("agent", agent.id, version, config_hash, [agent])
     snapshot = agent_snapshot(agent)
@@ -236,11 +243,12 @@ async def publish_agent(agent: Agent, *, name: str, note: str = "") -> VersionDe
 
     async with db.transaction() as conn:
         await conn.execute(
-            "INSERT INTO agent_versions (id, agent_id, version, config_hash, bundle_hash, "
+            "INSERT INTO agent_versions (id, owner_id, agent_id, version, config_hash, bundle_hash, "
             "snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 version_id,
+                owner,
                 agent.id,
                 version,
                 config_hash,
@@ -256,11 +264,11 @@ async def publish_agent(agent: Agent, *, name: str, note: str = "") -> VersionDe
         )
         await conn.execute(
             "UPDATE agents SET published_version = ?, published_hash = ?, draft_hash = ?, updated_at = ? "
-            "WHERE id = ?",
-            (version, config_hash, config_hash, now, agent.id),
+            "WHERE id = ? AND owner_id = ?",
+            (version, config_hash, config_hash, now, agent.id, owner),
         )
 
-    return await get_version("agent", agent.id, version)
+    return await get_version("agent", agent.id, version, owner_id=owner)
 
 
 async def publish_flow(
@@ -272,8 +280,9 @@ async def publish_flow(
     note: str = "",
 ) -> VersionDetail:
     """发布不检查内容是否有改动，按 MAX(version)+1 追加。"""
+    owner = require_owner()
     config_hash = flow_config_hash(flow)
-    latest = await _latest_version("flow", flow.id)
+    latest = await _latest_version("flow", flow.id, owner_id=owner)
 
     # 回滚过的资源：指针可能小于历史最大版本，发布必须接着 MAX+1 走，避免撞号；
     # 从未发布过的流程初始 version=1，第一次发布推进到 2（与 R1 的既有口径一致）
@@ -289,11 +298,12 @@ async def publish_flow(
 
     async with db.transaction() as conn:
         await conn.execute(
-            "INSERT INTO flow_versions (id, flow_id, version, config_hash, bundle_hash, "
+            "INSERT INTO flow_versions (id, owner_id, flow_id, version, config_hash, bundle_hash, "
             "snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"fv_{flow.id}_{version}",
+                owner,
                 flow.id,
                 version,
                 config_hash,
@@ -309,7 +319,7 @@ async def publish_flow(
         )
         await conn.execute(
             "UPDATE flows SET name = ?, version = ?, published_hash = ?, draft_hash = ?, "
-            "dsl_json = ?, updated_at = ? WHERE id = ?",
+            "dsl_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
             (
                 snapshot["name"],
                 version,
@@ -318,10 +328,11 @@ async def publish_flow(
                 orjson.dumps(snapshot).decode(),
                 now,
                 flow.id,
+                owner,
             ),
         )
 
-    return await get_version("flow", flow.id, version)
+    return await get_version("flow", flow.id, version, owner_id=owner)
 
 
 # ---------- 读取 ----------
@@ -345,54 +356,66 @@ def _row_to_version(row, kind: str) -> VersionDetail:
     )
 
 
-async def list_versions(kind: str, resource_id: str) -> list[VersionDetail]:
+async def list_versions(
+    kind: str, resource_id: str, *, owner_id: str | None = None
+) -> list[VersionDetail]:
+    owner = owner_id or require_owner()
     table, column = (
         ("agent_versions", "agent_id") if kind == "agent" else ("flow_versions", "flow_id")
     )
     rows = await db.fetchall(
-        f"SELECT * FROM {table} WHERE {column} = ? ORDER BY version DESC",
-        (resource_id,),
+        f"SELECT * FROM {table} WHERE owner_id = ? AND {column} = ? ORDER BY version DESC",
+        (owner, resource_id),
     )
     return [_row_to_version(row, kind) for row in rows]
 
 
-async def get_version(kind: str, resource_id: str, version: int) -> VersionDetail:
+async def get_version(
+    kind: str, resource_id: str, version: int, *, owner_id: str | None = None
+) -> VersionDetail:
+    owner = owner_id or require_owner()
     table, column = (
         ("agent_versions", "agent_id") if kind == "agent" else ("flow_versions", "flow_id")
     )
     row = await db.fetchone(
-        f"SELECT * FROM {table} WHERE {column} = ? AND version = ?",
-        (resource_id, version),
+        f"SELECT * FROM {table} WHERE owner_id = ? AND {column} = ? AND version = ?",
+        (owner, resource_id, version),
     )
     if row is None:
         raise VersionNotFound(f"版本不存在: {kind} {resource_id} v{version}")
     return _row_to_version(row, kind)
 
 
-async def published_agent_snapshot(agent_id: str, version: int) -> AgentCreate | None:
+async def published_agent_snapshot(
+    agent_id: str, version: int, *, owner_id: str | None = None
+) -> AgentCreate | None:
     try:
-        detail = await get_version("agent", agent_id, version)
+        detail = await get_version("agent", agent_id, version, owner_id=owner_id)
     except VersionNotFound:
         return None
     return AgentCreate.model_validate(detail.snapshot)
 
 
-async def publish_state(kind: str, resource_id: str) -> PublishState:
+async def publish_state(
+    kind: str, resource_id: str, *, owner_id: str | None = None
+) -> PublishState:
+    owner = owner_id or require_owner()
     table, column = (
         ("agent_versions", "agent_id") if kind == "agent" else ("flow_versions", "flow_id")
     )
     if kind == "agent":
         row = await db.fetchone(
-            "SELECT published_version, published_hash, draft_hash FROM agents WHERE id = ?",
-            (resource_id,),
+            "SELECT published_version, published_hash, draft_hash FROM agents "
+            "WHERE id = ? AND owner_id = ?",
+            (resource_id, owner),
         )
         if row is None:
             raise VersionNotFound(f"Agent 不存在: {resource_id}")
         published_version = int(row["published_version"] or 0)
     else:
         row = await db.fetchone(
-            "SELECT version, published_hash, draft_hash FROM flows WHERE id = ?",
-            (resource_id,),
+            "SELECT version, published_hash, draft_hash FROM flows WHERE id = ? AND owner_id = ?",
+            (resource_id, owner),
         )
         if row is None:
             raise VersionNotFound(f"流程不存在: {resource_id}")
@@ -402,8 +425,8 @@ async def publish_state(kind: str, resource_id: str) -> PublishState:
     draft_hash = row["draft_hash"]
     latest = await db.fetchone(
         f"SELECT COUNT(*) AS n, MAX(version) AS max_version, MAX(created_at) AS ts "
-        f"FROM {table} WHERE {column} = ?",
-        (resource_id,),
+        f"FROM {table} WHERE owner_id = ? AND {column} = ?",
+        (owner, resource_id),
     )
     count = int(latest["n"] or 0) if latest else 0
     return PublishState(
@@ -419,10 +442,12 @@ async def publish_state(kind: str, resource_id: str) -> PublishState:
 
 
 async def list_resource_states() -> list[ResourceVersionState]:
+    owner = require_owner()
     states: list[ResourceVersionState] = []
     agents = await db.fetchall(
         "SELECT id, name, published_version, published_hash, draft_hash, updated_at FROM agents "
-        "ORDER BY updated_at DESC"
+        "WHERE owner_id = ? ORDER BY updated_at DESC",
+        (owner,),
     )
     for row in agents:
         states.append(
@@ -430,13 +455,14 @@ async def list_resource_states() -> list[ResourceVersionState]:
                 kind="agent",
                 id=row["id"],
                 name=row["name"],
-                publish=await publish_state("agent", row["id"]),
+                publish=await publish_state("agent", row["id"], owner_id=owner),
             )
         )
 
     flows = await db.fetchall(
         "SELECT id, name, version, published_hash, draft_hash, updated_at FROM flows "
-        "ORDER BY updated_at DESC"
+        "WHERE owner_id = ? ORDER BY updated_at DESC",
+        (owner,),
     )
     for row in flows:
         states.append(
@@ -444,7 +470,7 @@ async def list_resource_states() -> list[ResourceVersionState]:
                 kind="flow",
                 id=row["id"],
                 name=row["name"],
-                publish=await publish_state("flow", row["id"]),
+                publish=await publish_state("flow", row["id"], owner_id=owner),
             )
         )
     return states
@@ -462,7 +488,8 @@ async def rollback(kind: str, resource_id: str, version: int) -> None:
     - 后续发布按 MAX(version)+1 继续，不会因为指针回退而撞号。
     """
     detail = await get_version(kind, resource_id, version)
-    state = await publish_state(kind, resource_id)
+    owner = require_owner()
+    state = await publish_state(kind, resource_id, owner_id=owner)
     if (
         state.published_version == version
         and state.draft_hash == detail.config_hash
@@ -478,7 +505,7 @@ async def rollback(kind: str, resource_id: str, version: int) -> None:
         async with db.transaction() as conn:
             await conn.execute(
                 "UPDATE agents SET name = ?, description = ?, definition_json = ?, draft_hash = ?, "
-                "published_version = ?, published_hash = ?, updated_at = ? WHERE id = ?",
+                "published_version = ?, published_hash = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
                 (
                     snapshot.get("name", ""),
                     snapshot.get("description", ""),
@@ -488,6 +515,7 @@ async def rollback(kind: str, resource_id: str, version: int) -> None:
                     detail.config_hash,
                     now,
                     resource_id,
+                    owner,
                 ),
             )
         return
@@ -496,7 +524,7 @@ async def rollback(kind: str, resource_id: str, version: int) -> None:
     async with db.transaction() as conn:
         await conn.execute(
             "UPDATE flows SET name = ?, version = ?, published_hash = ?, draft_hash = ?, "
-            "dsl_json = ?, updated_at = ? WHERE id = ?",
+            "dsl_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
             (
                 snapshot.get("name", "未命名流程"),
                 version,
@@ -505,6 +533,7 @@ async def rollback(kind: str, resource_id: str, version: int) -> None:
                 orjson.dumps(snapshot).decode(),
                 now,
                 resource_id,
+                owner,
             ),
         )
 
@@ -515,16 +544,21 @@ async def rollback(kind: str, resource_id: str, version: int) -> None:
 async def backfill_baselines() -> int:
     """版本功能上线前的老数据：把当前内容登记成基线版本，避免「未发布不能引用」。
 
-    只跑一次（settings 表留标记）；之后新建但未发布的资源不会在重启时被偷偷发布。
+    只跑一次（settings 表按 owner 留标记）；之后新建但未发布的资源不会在重启时被偷偷发布。
+    必须在具体用户上下文里调用（API 请求或测试 fixture）。
     """
-    marker = await db.fetchone("SELECT key FROM settings WHERE key = ?", ("versions.baseline_v1",))
+    owner = require_owner()
+    marker = await db.fetchone(
+        "SELECT key FROM settings WHERE owner_id = ? AND key = ?",
+        (owner, "versions.baseline_v1"),
+    )
     if marker is not None:
         return 0
 
     created = 0
-    agent_rows = await db.fetchall("SELECT * FROM agents")
+    agent_rows = await db.fetchall("SELECT * FROM agents WHERE owner_id = ?", (owner,))
     for row in agent_rows:
-        if await _latest_version("agent", row["id"]):
+        if await _latest_version("agent", row["id"], owner_id=owner):
             continue
         agent = Agent(
             id=row["id"],
@@ -540,11 +574,12 @@ async def backfill_baselines() -> int:
         now = utc_now()
         async with db.transaction() as conn:
             await conn.execute(
-                "INSERT OR IGNORE INTO agent_versions (id, agent_id, version, config_hash, bundle_hash, "
-                "snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO agent_versions (id, owner_id, agent_id, version, config_hash, "
+                "bundle_hash, snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     f"av_{agent.id}_1",
+                    owner,
                     agent.id,
                     1,
                     config_hash,
@@ -559,14 +594,15 @@ async def backfill_baselines() -> int:
                 ),
             )
             await conn.execute(
-                "UPDATE agents SET published_version = 1, published_hash = ?, draft_hash = ? WHERE id = ?",
-                (config_hash, config_hash, agent.id),
+                "UPDATE agents SET published_version = 1, published_hash = ?, draft_hash = ? "
+                "WHERE id = ? AND owner_id = ?",
+                (config_hash, config_hash, agent.id, owner),
             )
         created += 1
 
-    flow_rows = await db.fetchall("SELECT * FROM flows")
+    flow_rows = await db.fetchall("SELECT * FROM flows WHERE owner_id = ?", (owner,))
     for row in flow_rows:
-        if await _latest_version("flow", row["id"]):
+        if await _latest_version("flow", row["id"], owner_id=owner):
             continue
         flow = Flow.model_validate(orjson.loads(row["dsl_json"]))
         if flow.dsl_version != 2:
@@ -580,7 +616,9 @@ async def backfill_baselines() -> int:
             if node.type != "agent":
                 continue
             agent_id = str(node.config.get("agentId") or node.config.get("agent_id") or "")
-            agent_row = await db.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
+            agent_row = await db.fetchone(
+                "SELECT * FROM agents WHERE id = ? AND owner_id = ?", (agent_id, owner)
+            )
             if agent_row is None:
                 continue
             agent = Agent(
@@ -610,11 +648,12 @@ async def backfill_baselines() -> int:
         now = utc_now()
         async with db.transaction() as conn:
             await conn.execute(
-                "INSERT OR IGNORE INTO flow_versions (id, flow_id, version, config_hash, bundle_hash, "
-                "snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO flow_versions (id, owner_id, flow_id, version, config_hash, "
+                "bundle_hash, snapshot_json, manifest_json, code_commit, name, note, restored_from, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     f"fv_{flow.id}_{version}",
+                    owner,
                     flow.id,
                     version,
                     config_hash,
@@ -629,13 +668,15 @@ async def backfill_baselines() -> int:
                 ),
             )
             await conn.execute(
-                "UPDATE flows SET published_hash = ?, draft_hash = ? WHERE id = ?",
-                (config_hash, config_hash, flow.id),
+                "UPDATE flows SET published_hash = ?, draft_hash = ? WHERE id = ? AND owner_id = ?",
+                (config_hash, config_hash, flow.id, owner),
             )
         created += 1
 
     await db.execute(
-        "INSERT OR REPLACE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
-        ("versions.baseline_v1", orjson.dumps({"created": created}).decode(), utc_now()),
+        "INSERT INTO settings (owner_id, key, value_json, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(owner_id, key) DO UPDATE SET value_json = excluded.value_json, "
+        "updated_at = excluded.updated_at",
+        (owner, "versions.baseline_v1", orjson.dumps({"created": created}).decode(), utc_now()),
     )
     return created

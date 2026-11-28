@@ -3,13 +3,14 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agents, artifacts, chat, flows, knowledge, mcp, nodes, resources, runs, settings as settings_api, tools, versions
+from app.api import auth, agents, artifacts, chat, flows, knowledge, mcp, nodes, resources, runs, settings as settings_api, tools, versions
+from app.api.deps import current_user
 from app.config import settings
 from app.database import db, init_db
 from app.services.code_meta import git_meta, init_code_meta
@@ -35,20 +36,24 @@ app.add_middleware(
     allow_origin_regex=settings.CORS_ORIGIN_REGEX,
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
 
-app.include_router(flows.router, prefix="/api")
-app.include_router(agents.router, prefix="/api")
-app.include_router(runs.router, prefix="/api")
-app.include_router(nodes.router, prefix="/api")
-app.include_router(settings_api.router, prefix="/api")
-app.include_router(tools.router, prefix="/api")
-app.include_router(mcp.router, prefix="/api")
-app.include_router(knowledge.router, prefix="/api")
-app.include_router(chat.router, prefix="/api")
-app.include_router(artifacts.router, prefix="/api")
-app.include_router(resources.router, prefix="/api")
-app.include_router(versions.router, prefix="/api")
+# 注册/登录本身公开；其它业务路由统一挂鉴权依赖，不能只靠前端守卫。
+app.include_router(auth.router, prefix="/api")
+_PROTECTED = [Depends(current_user)]
+app.include_router(flows.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(agents.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(runs.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(nodes.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(settings_api.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(tools.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(mcp.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(knowledge.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(chat.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(artifacts.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(resources.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(versions.router, prefix="/api", dependencies=_PROTECTED)
 
 
 @app.exception_handler(HTTPException)

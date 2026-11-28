@@ -13,6 +13,7 @@ import json
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,6 +24,7 @@ from app.models.tool import ToolDef, ToolInvocation
 from app.resources import catalog
 from app.services import env_config, tool_repo
 from app.services.event_bus import utc_now
+from app.services.tenancy import require_owner
 
 HTTP_TIMEOUT = "timeout"
 RETRYABLE_HTTP = {500, 502, 503, 504}
@@ -140,9 +142,9 @@ def _builtin_call(name: str, args: dict[str, Any]) -> Any:
     if name == "calc":
         return {"result": _safe_eval(str(args.get("expression") or ""))}
     try:
-        return catalog.invoke_builtin(
-            name, args, {"artifact_dir": settings.ARTIFACT_DIR}
-        )
+        owner = require_owner()
+        artifact_dir = Path(settings.ARTIFACT_DIR).expanduser().resolve() / "users" / owner
+        return catalog.invoke_builtin(name, args, {"artifact_dir": str(artifact_dir)})
     except catalog.BuiltinToolError as exc:
         raise ToolError(str(exc), code=exc.code) from exc
 

@@ -104,9 +104,7 @@ export function LlmSettingsModal() {
       const saved = await save({ apiKey: "" });
       setFeedback({
         kind: saved.configured ? "error" : "ok",
-        text: saved.configured
-          ? "已清空库里的 Key，将回落到 .env"
-          : "已清空 API Key",
+        text: saved.configured ? "当前账号的 Key 仍未清空" : "已清空当前账号的 API Key",
       });
     } catch (err) {
       setFeedback({
@@ -134,9 +132,8 @@ export function LlmSettingsModal() {
           </button>
         </div>
         <div className="text-[11px] text-ink-3 mb-4 leading-relaxed">
-          OpenAI 兼容接口。Key
-          只存在后端数据库，界面只回脱敏预览；这里的配置优先于{" "}
-          <span className="font-mono">.env</span>。
+          OpenAI 兼容接口。Key 只存在当前账号的设置里，界面只回脱敏预览；
+          不再读取项目级 <span className="font-mono">.env</span> Key，换账号需要单独配置。
         </div>
 
         <label className="block mb-3">
@@ -241,10 +238,8 @@ export function LlmSettingsModal() {
             {loading
               ? "读取中…"
               : view?.source === "db"
-                ? "当前模型：界面已配置"
-                : view?.source === "env"
-                  ? "当前模型：.env"
-                  : "当前模型：未配置"}
+                ? "当前模型：当前账号已配置"
+                : "当前模型：当前账号未配置"}
           </span>
           <button
             className="btn ml-auto"
