@@ -54,6 +54,9 @@ class AgentModelConfig(CamelModel):
     temperature: float = Field(default=0.2, ge=0, le=2)
     max_tokens: int = Field(default=1024, ge=1, le=32000)
     max_tool_rounds: int = Field(default=4, ge=0, le=16)
+    # 工程化执行：先出计划，执行后做确定性验收；默认关闭，避免改变旧 Agent 行为
+    plan_enabled: bool = False
+    verify_enabled: bool = False
 
 
 class AgentOutput(CamelModel):
@@ -98,6 +101,11 @@ class AgentRunResult(CamelModel):
     agent_id: str
     outputs: dict[str, Any]
     text: str = ""
+    # 工具调用轮之间产生的可见文本（最终 text 之前的推理/说明），用于会话回放
+    narration: str = ""
+    # 工程化执行的结构化计划与确定性验收结果
+    plan: dict[str, Any] = Field(default_factory=dict)
+    verification: dict[str, Any] = Field(default_factory=dict)
     tokens: int = 0
     cost: float = 0.0
     steps: int = 0

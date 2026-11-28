@@ -213,7 +213,7 @@ async def run_saved_agent(agent_id: str, payload: AgentRunRequest):
     except agent_repo.AgentNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     try:
-        return await run_agent(agent, payload.variables)
+        return await run_agent(agent, payload.variables, engineering=True)
     except AgentRunError as exc:
         if exc.code == "LLM_NOT_CONFIGURED":
             status = 409

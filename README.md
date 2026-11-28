@@ -2,7 +2,7 @@
 
 多用户 Web 端 Agent 编排平台。每个账号拥有自己的 Agent 库、Flow、运行记录、工具 / MCP / 知识库和 LLM Key；Flow v2 只用六类编排节点引用 Agent，运行过程通过 SSE 实时展示 token、工具调用、审批与指标。
 
-当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 97 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent 和两 Agent 串联。
+当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 115 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent、两 Agent 串联，以及 plan/verify 工程化执行与无 `history` 变量的多轮记忆。
 
 ---
 
@@ -31,6 +31,8 @@ docs/
 - **Agent 可以零变量**：`variables=[]` 合法。新建 Agent 默认零变量；Agent 直聊时用户消息会追加到模板末尾，不会静默丢弃。_这是步骤 5 前取消的限制。_
 - **Flow v2 只有六类节点**：`start / agent / condition / loop / human / end`。`dslVersion=2`；旧 DSL 在 update / publish / validate / run 四个入口返回 `422 FLOW_DSL_LEGACY`。
 
+- **Agent 直聊历史默认注入**：不要求 Agent 声明 `history` 变量；每轮自动带入最近 6 轮 / 3000 字，有 `history` 变量时仍走模板注入，避免重复。
+- **Agent 工程化执行（可选）**：`model.planEnabled` 先出结构化计划，`model.verifyEnabled` 在执行后做确定性验收（必含项、产物存在性、DOCX 正文可解析、工具全失败、计划允许的工具集、产物策略与数量）；计划里的 `allowed_tools` 会真正过滤 Act 阶段工具，空数组表示禁止调用工具，`artifact_policy=none` 时禁止落盘。验收不通过会把错误回给模型自动修复一轮，失败轮次的产物不并入最终交付。计划 JSON 两次解析失败会退回确定性兜底计划。计划和验收结果写入 run outputs 的 `_plan` / `_verification`，过程文本写入 `_narration`，避免终态只保留最后一段。
 - **R6.0 版本管理**：草稿层（`agents` / `flows`）可编辑；发布层（`agent_versions` / `flow_versions`）只追加、不可变。发布时记录配置指纹、工具/MCP/知识库指纹、启动时固定的代码 commit，并绑定各 Agent 节点的发布版本。发布不检查内容是否有改动（同配置可再发一版）；版本名必填、说明可留空。自动保存不产生版本；Flow 首次发布从 v1 → v2。
   - **运行口径**：始终使用当前保存的草稿；`runs.manifest_json` 同时记录发布指针与当前指纹，两者不一致时 `version_mode=draft`，评测默认只认 `published`。
   - **回滚口径**：把发布指针指回历史版本 + 该版本快照写回草稿，不新增版本、不删除历史、不改任何 Agent 版本号；后续发布按 `MAX(version)+1` 继续。

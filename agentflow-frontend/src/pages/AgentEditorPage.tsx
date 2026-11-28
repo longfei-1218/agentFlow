@@ -617,6 +617,32 @@ export function AgentEditorPage() {
                   <input type="number" min={0} max={16} className="field mt-1 !py-1" value={form.model.maxToolRounds} onChange={(event) => patch({ model: { ...form.model, maxToolRounds: Number(event.target.value) } })} />
                 </label>
               </div>
+              <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] text-ink-2">
+                <label className="flex items-start gap-2 rounded-sm border border-line bg-white px-2.5 py-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={Boolean(form.model.planEnabled)}
+                    onChange={(event) => patch({ model: { ...form.model, planEnabled: event.target.checked } })}
+                  />
+                  <span>
+                    <span className="font-medium text-ink">执行前生成计划</span>
+                    <span className="block text-ink-3 mt-0.5">先输出结构化步骤、必含项与待确认问题，再进入工具循环</span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 rounded-sm border border-line bg-white px-2.5 py-2">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={Boolean(form.model.verifyEnabled)}
+                    onChange={(event) => patch({ model: { ...form.model, verifyEnabled: event.target.checked } })}
+                  />
+                  <span>
+                    <span className="font-medium text-ink">执行后自动验收</span>
+                    <span className="block text-ink-3 mt-0.5">校验必含项、产物存在性、DOCX 正文与工具失败；不通过自动修复一轮</span>
+                  </span>
+                </label>
+              </div>
             </details>
           </section>
 

@@ -11,6 +11,8 @@ EventType = Literal[
     "token", "tool_call", "tool_result",
     # R5：知识库检索命中（hits / topScore / tookMs），前端日志里单独标一条
     "knowledge_retrieved",
+    # 工程化执行：计划节点、计划重试与确定性验收节点
+    "plan", "plan_retry", "verification",
     "human_required", "run_completed", "run_failed",
 ]
 

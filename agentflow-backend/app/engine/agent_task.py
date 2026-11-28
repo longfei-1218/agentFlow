@@ -66,6 +66,8 @@ async def start_agent_run(
     variables: dict,
     *,
     chat_text: str | None = None,
+    chat_history: str | None = None,
+    user_text: str | None = None,
 ) -> None:
     await update_run(
         run_id, status=RunStatus.RUNNING.value, started_at=utc_now()
@@ -99,6 +101,9 @@ async def start_agent_run(
             emit=emit,
             stop=lambda: run_manager.is_cancelled(run_id),
             chat_text=chat_text,
+            chat_history=chat_history,
+            user_text=user_text,
+            engineering=True,
         )
     except AgentRunError as exc:
         await event_bus.emit(
@@ -150,9 +155,18 @@ async def start_agent_run(
             "model": result.model,
             "engine": "agent",
             "artifacts": result.artifacts,
+            "plan": result.plan,
+            "verification": result.verification,
         },
     )
     stored_outputs = dict(result.outputs)
+    if result.narration:
+        # 该键只用于会话回放；不参与 Agent 输出 schema 校验
+        stored_outputs["_narration"] = result.narration
+    if result.plan:
+        stored_outputs["_plan"] = result.plan
+    if result.verification:
+        stored_outputs["_verification"] = result.verification
     if result.artifacts:
         # 该键只用于会话回放；不参与 Agent 输出 schema 校验
         stored_outputs["_artifacts"] = result.artifacts

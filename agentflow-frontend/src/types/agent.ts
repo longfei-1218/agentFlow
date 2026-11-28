@@ -31,6 +31,8 @@ export interface AgentModelConfig {
   temperature: number;
   maxTokens: number;
   maxToolRounds: number;
+  planEnabled: boolean;
+  verifyEnabled: boolean;
 }
 
 export interface AgentOutput {
@@ -90,7 +92,7 @@ export function emptyAgentPayload(name = "新 Agent"): AgentPayload {
     variables: [],
     prompt: { system: "你是一个简洁的中文助手。", template: "请根据下面的用户消息作答。" },
     resources: [],
-    model: { name: "", temperature: 0.2, maxTokens: 1024, maxToolRounds: 4 },
+    model: { name: "", temperature: 0.2, maxTokens: 1024, maxToolRounds: 4, planEnabled: false, verifyEnabled: false },
     output: { description: "", schema: null },
   };
 }

@@ -17,22 +17,29 @@ class ConversationNotFound(LookupError):
 
 
 def answer_text(outputs: dict | None) -> str:
-    """从 Agent / end 产物里取一句可展示的回答。"""
+    """从 Agent / end 产物里取可展示的完整回答（过程文本 + 最终回答）。"""
     if not outputs:
         return ""
     if not isinstance(outputs, dict):
         return str(outputs)
+    final = ""
     for key in ("text", "result", "answer"):
         value = outputs.get(key)
         if isinstance(value, str) and value.strip():
-            return value
+            final = value.strip()
+            break
+    if final:
+        narration = outputs.get("_narration")
+        if isinstance(narration, str) and narration.strip():
+            return f"{narration.strip()}\n\n{final}"
+        return final
     for value in outputs.values():
         if isinstance(value, dict):
             nested = answer_text(value)
             if nested:
                 return nested
         if isinstance(value, str) and value.strip():
-            return value
+            return value.strip()
     return orjson.dumps(outputs, option=orjson.OPT_NON_STR_KEYS).decode()
 
 

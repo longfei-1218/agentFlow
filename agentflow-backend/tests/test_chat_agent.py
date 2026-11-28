@@ -102,6 +102,53 @@ async def test_chat_history_is_scoped_and_replayed(client, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_chat_history_injected_without_history_variable(client, monkeypatch):
+    """没有 history 变量的 Agent 也要拿到最近会话，避免多轮失忆。"""
+    seen: list[str] = []
+
+    async def stream(config, messages, **kwargs):
+        seen.append(messages[-1]["content"])
+        yield LLMDelta(text=f"第{len(seen)}轮回答", delta_tokens=2, cost=0.00001)
+
+    monkeypatch.setattr(agent_runner.llm, "stream_completion", stream)
+    response = await client.post(
+        "/api/agents",
+        json={
+            "name": "无历史变量",
+            "description": "固定提示词",
+            "variables": [],
+            "prompt": {"system": "你是固定角色", "template": "请回答用户。"},
+            "resources": [],
+            "model": {"name": "fake", "temperature": 0},
+            "output": {"description": "", "schema": None},
+        },
+    )
+    assert response.status_code == 201, response.text
+    agent = response.json()
+    conv = (
+        await client.post("/api/chat/conversations", json={"agentId": agent["id"]})
+    ).json()
+    first = (
+        await client.post(
+            f"/api/chat/conversations/{conv['id']}/turns",
+            json={"content": "第一问"},
+        )
+    ).json()
+    await wait_for_status(client, first["runId"], {"succeeded"})
+    second = (
+        await client.post(
+            f"/api/chat/conversations/{conv['id']}/turns",
+            json={"content": "第二问"},
+        )
+    ).json()
+    await wait_for_status(client, second["runId"], {"succeeded"})
+
+    assert "【最近对话】" in seen[-1]
+    assert "用户：第一问" in seen[-1]
+    assert "助手：第1轮回答" in seen[-1]
+
+
+@pytest.mark.asyncio
 async def test_zero_variable_agent_chat_appends_message(client, monkeypatch):
     """零变量 Agent 不再 422，本轮消息追加到固定提示词末尾。"""
     seen: list[str] = []

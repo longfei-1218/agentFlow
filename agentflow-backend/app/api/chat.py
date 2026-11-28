@@ -157,8 +157,15 @@ async def send_turn(conversation_id: str, payload: ChatTurnCreate):
     else:
         # 零变量 / 没有 string 变量的 Agent：把消息追加到模板末尾
         chat_text = payload.content.strip()
-    if any(var.key == "history" for var in agent.variables):
-        variables["history"] = await build_history(conversation_id)
+    history_text = await build_history(conversation_id)
+    has_history_var = any(var.key == "history" for var in agent.variables)
+    chat_history: str | None = None
+    if has_history_var:
+        variables["history"] = history_text
+    elif history_text.strip():
+        # Agent 没有声明 history 变量时，仍然把最近会话注入执行器，
+        # 避免多轮追问时完全失忆；有 history 变量时沿用模板注入，防止重复。
+        chat_history = history_text
 
     try:
         variables = agent_service.normalize_variables(agent, variables)
@@ -188,7 +195,15 @@ async def send_turn(conversation_id: str, payload: ChatTurnCreate):
 
     event_bus.seed_seq(run.id, await max_seq(run.id))
     run_manager.launch(
-        run.id, start_agent_run(run.id, agent, variables, chat_text=chat_text)
+        run.id,
+        start_agent_run(
+            run.id,
+            agent,
+            variables,
+            chat_text=chat_text,
+            chat_history=chat_history,
+            user_text=payload.content.strip(),
+        ),
     )
     return ChatTurnResult(
         conversation_id=conversation_id,

@@ -4,12 +4,15 @@
 """
 import json
 import re
+import html
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import orjson
 
+from app.config import settings
 from app.models.agent import (
     Agent,
     AgentResource,
@@ -495,8 +498,468 @@ def _collect_artifacts(value: Any, found: list[dict[str, Any]]) -> None:
             _collect_artifacts(item, found)
 
 
-async def _execute_call(
-    call: dict,
+PLANNER_SYSTEM = """你是任务规划器，只负责把用户任务拆成可执行、可验收的计划。
+不要调用工具，不要写最终回答，不要编造事实。
+只输出一个 JSON 对象，不要 Markdown 代码块，不要前后解释。JSON 字段：
+{
+  "goal": "一句话目标",
+  "steps": ["按顺序执行的步骤"],
+  "must_include": ["最终产物正文或最终回答中必须逐字出现的短词（项目名、文件名、技术关键词等）"],
+  "artifact_policy": "none|optional|required",
+  "artifact_count": 1,
+  "allowed_tools": ["本轮允许调用的工具 function/alias；空数组表示不允许调用任何工具"],
+  "open_questions": ["执行前必须由用户确认、否则不能编造的问题"],
+  "success_criteria": ["可人工复核的验收条件"]
+}
+规则：
+- steps 最多 6 条，每条不超过 40 字；整个 JSON 不超过 800 字，禁止复述任务上下文或简历原文。
+- must_include 只放能机械匹配的短词，不要把整句验收标准放进来；文件名、路径、扩展名不要放进去（它们不在产物正文里）。
+- artifact_policy：用户只要文字回答时为 none；生成文件是目标时为 required；文件只是可选补充时为 optional。
+- artifact_count：本轮应交付的产物数量，默认 1；用户明确要多份/多格式时才大于 1。
+- allowed_tools 必须根据用户本轮原始消息判断；用户说“只回复/只输出/不要调用工具”时输出空数组。
+- artifact_policy=required 时，must_include 必须是产物正文中必须出现的词。
+- 用户没有明确授权的外部事实，不要放进 must_include；应列入 open_questions。
+"""
+
+ARTIFACT_HINT_RE = re.compile(
+    r"(?i)(\bdocx\b|\bword\b|\bpdf\b|\bhtml\b|\bmarkdown\b|文件|下载|产物|附件)"
+)
+
+
+def _append_narration(parts: list[str], text: str) -> None:
+    """记录工具轮之间的可见文本；最终回答单独保存，不重复。"""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return
+    if parts and parts[-1] == cleaned:
+        return
+    parts.append(cleaned)
+
+
+def _as_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
+def _normalize_plan(raw: dict[str, Any], prompt: str, raw_text: str = "") -> dict[str, Any]:
+    goal = str(raw.get("goal") or raw.get("objective") or "").strip()
+    if not goal:
+        goal = re.sub(r"\s+", " ", raw_text or prompt).strip()[:240]
+    artifact_required = raw.get("artifact_required")
+    if not isinstance(artifact_required, bool):
+        artifact_required = bool(ARTIFACT_HINT_RE.search(prompt))
+    artifact_policy = str(
+        raw.get("artifact_policy") or raw.get("artifactPolicy") or ""
+    ).strip().lower()
+    if artifact_policy not in {"none", "optional", "required"}:
+        artifact_policy = "required" if artifact_required else "optional"
+    if re.search(
+        r"(不生成|不要生成|无需生成|不创建|不要创建|不调用.{0,12}(write_resume_docx|写入|生成文件))",
+        raw_text,
+    ):
+        artifact_policy = "none"
+
+    allowed_raw = raw.get("allowed_tools")
+    if allowed_raw is None:
+        allowed_raw = raw.get("allowedTools")
+    allowed_tools: list[str] | None = None
+    if isinstance(allowed_raw, list):
+        allowed_tools = _as_string_list(allowed_raw)
+    elif isinstance(allowed_raw, str) and allowed_raw.strip():
+        allowed_tools = [part.strip() for part in re.split(r"[,，、]", allowed_raw) if part.strip()]
+    if allowed_tools is None and re.search(
+        r"(不调用任何工具|不要调用任何工具|不调用工具|无需调用工具|不调用 read_public_repo|不调用 write_resume_docx)",
+        raw_text,
+    ):
+        allowed_tools = []
+
+    artifact_count_raw = raw.get("artifact_count") or raw.get("artifactCount")
+    try:
+        artifact_count = int(artifact_count_raw)
+    except (TypeError, ValueError):
+        artifact_count = 1 if artifact_policy == "required" else 0
+    artifact_count = max(0, min(artifact_count, 10))
+    if artifact_policy == "required" and artifact_count == 0:
+        artifact_count = 1
+    if artifact_policy == "none":
+        artifact_count = 0
+
+    must_include = _drop_filename_terms(
+        _as_string_list(raw.get("must_include") or raw.get("mustInclude")),
+        prompt,
+    )
+    return {
+        "goal": goal,
+        "steps": _as_string_list(raw.get("steps")),
+        "must_include": must_include,
+        "artifact_policy": artifact_policy,
+        "artifact_required": artifact_policy == "required",
+        "artifact_count": artifact_count,
+        "allowed_tools": allowed_tools,
+        "open_questions": _as_string_list(
+            raw.get("open_questions") or raw.get("openQuestions")
+        ),
+        "success_criteria": _as_string_list(
+            raw.get("success_criteria") or raw.get("successCriteria")
+        ),
+    }
+
+
+def _drop_filename_terms(terms: list[str], task_text: str) -> list[str]:
+    """must_include 校验的是产物正文；文件名/路径类词必然不在正文，直接剔除。"""
+    filename_quoted = {
+        item.strip()
+        for item in re.findall(
+            r"(?:命名|文件名(?:为|是)?|保存为|导出为)[：:]?[“\"]([^”\"\n]{2,60})[”\"]",
+            task_text or "",
+        )
+        if item.strip()
+    }
+    kept: list[str] = []
+    for term in terms:
+        if term in filename_quoted:
+            continue
+        if re.search(r"\.(?:docx?|pdf|html?|md|txt|xlsx?|pptx?|csv)$", term, re.I):
+            continue
+        if "/" in term or "\\" in term:
+            continue
+        kept.append(term)
+    return kept
+
+
+def _filter_bound_by_plan(
+    bound: list[BoundTool], plan: dict[str, Any]
+) -> list[BoundTool]:
+    allowed = plan.get("allowed_tools")
+    if allowed is None:
+        return bound
+    allowed_names = set(_as_string_list(allowed))
+    if not allowed_names:
+        return []
+    return [item for item in bound if item.display_name in allowed_names]
+
+
+def _resolve_allowed_tools(
+    allowed: list[str] | None, bound: list[BoundTool]
+) -> list[str] | None:
+    if allowed is None:
+        return None
+    resolved: list[str] = []
+    for item in allowed:
+        raw = str(item).strip()
+        if raw.lower() in {"none", "null", "无", "不调用工具", "不调用任何工具"}:
+            continue
+        lowered = raw.lower()
+        match = next(
+            (
+                tool
+                for tool in bound
+                if lowered
+                in {
+                    tool.fc_name.lower(),
+                    tool.display_name.lower(),
+                    (tool.alias or "").lower(),
+                    (getattr(tool.tool, "name", "") or "").lower(),
+                }
+            ),
+            None,
+        )
+        resolved.append(match.display_name if match else raw)
+    return resolved
+
+
+def _plan_is_usable(plan: dict[str, Any]) -> bool:
+    goal = str(plan.get("goal") or "").strip()
+    return bool(goal) and not goal.startswith("{") and bool(plan.get("steps"))
+
+
+def _fallback_plan(task_text: str) -> dict[str, Any]:
+    """计划模型输出不可用时，用确定性极简计划兜底，保证后续步骤照常可执行、可验收。"""
+    goal = re.sub(r"\s+", " ", task_text or "").strip()[:160] or "完成用户本轮任务"
+    policy = "required" if ARTIFACT_HINT_RE.search(task_text or "") else "none"
+    return {
+        "goal": goal,
+        "steps": ["理解本轮任务与约束", "执行任务并交付结果", "核对结果是否满足约束"],
+        "must_include": [],
+        "artifact_policy": policy,
+        "artifact_required": policy == "required",
+        "artifact_count": 1 if policy == "required" else 0,
+        "allowed_tools": None,
+        "open_questions": [],
+        "success_criteria": ["有非空最终回答", "若有产物则文件可读"],
+        "degraded": True,
+    }
+
+
+async def _make_plan(
+    agent: Agent,
+    prompt: str,
+    task_text: str,
+    bound: list[BoundTool],
+    llm_config: llm.LLMConfig,
+    *,
+    model: str,
+    usage: AgentUsage,
+    stop: Callable[[], bool] | None,
+    emit: EmitFn | None,
+) -> dict[str, Any]:
+    """Plan 节点：单独一次无工具模型调用，输出结构化计划；失败时重试一次再确定性兜底。"""
+    tool_lines = "\n".join(
+        f"- {item.display_name}（alias={item.alias or '-'}，function={item.fc_name}）"
+        for item in bound
+    ) or "（本轮没有可用工具）"
+    system = PLANNER_SYSTEM
+    if agent.prompt.system.strip():
+        system = f"{agent.prompt.system.strip()}\n\n{PLANNER_SYSTEM}"
+    base_content = (
+        f"用户本轮原始消息（判断是否要生成文件、是否允许调用工具，以此为准）：\n{task_text.strip()}\n\n"
+        f"完整任务上下文（只用于理解任务，不要复述）：\n{prompt.strip()}\n\n"
+        f"可用工具：\n{tool_lines}\n\n"
+    )
+    plan: dict[str, Any] = {}
+    for attempt in range(2):
+        plan_messages = [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": (
+                    base_content
+                    + ("请只输出紧凑的计划 JSON。" if attempt == 0 else "上次输出不是完整 JSON。请只输出一个不超过 800 字的紧凑 JSON，不要复述任何上下文。")
+                ),
+            },
+        ]
+        result = await _stream_round(
+            llm_config,
+            plan_messages,
+            tools=None,
+            tool_choice=None,
+            model=model,
+            temperature=agent.model.temperature if attempt == 0 else 0,
+            max_tokens=min(1536, max(512, agent.model.max_tokens)),
+            usage=usage,
+            emit=None,
+            stop=stop,
+        )
+        try:
+            parsed = _coerce_json_text(result.text)
+            if isinstance(parsed, dict):
+                candidate = _normalize_plan(parsed, task_text, result.text)
+                if _plan_is_usable(candidate):
+                    plan = candidate
+                    break
+        except (json.JSONDecodeError, ValueError):
+            pass
+        if attempt == 0:
+            if emit:
+                await emit("plan_retry", {"reason": "invalid_json"})
+
+    if not plan:
+        plan = _fallback_plan(task_text)
+    plan["allowed_tools"] = _resolve_allowed_tools(plan.get("allowed_tools"), bound)
+    if emit:
+        await emit("plan", plan)
+    return plan
+
+
+def _plan_block(plan: dict[str, Any]) -> str:
+    return (
+        "【执行计划（内部）】\n"
+        + json.dumps(plan, ensure_ascii=False, indent=2)
+        + "\n\n执行要求：按 steps 顺序推进；must_include 的每一项必须出现在最终回答或产物正文；"
+        "open_questions 未确认时不要编造，必须在最终回答里明确列出。"
+    )
+
+
+def _find_artifact_file(item: dict[str, Any]) -> Path | None:
+    name = Path(str(item.get("fileName") or "")).name
+    if not name:
+        return None
+    root = Path(settings.ARTIFACT_DIR).expanduser()
+    try:
+        root = root.resolve()
+    except OSError:
+        return None
+    if not root.is_dir():
+        return None
+    for path in root.rglob(name):
+        if path.is_file():
+            return path
+    return None
+
+
+def _read_artifact_text(path: Path) -> str:
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".docx":
+            with zipfile.ZipFile(path) as archive:
+                xml = archive.read("word/document.xml").decode("utf-8", errors="ignore")
+            xml = xml.replace("</w:p>", "\n")
+            chunks = re.findall(r"<w:t[^>]*>(.*?)</w:t>", xml, flags=re.S)
+            return html.unescape("\n".join(chunks)).strip()
+        if suffix in {".txt", ".md", ".html"}:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if suffix == ".html":
+                text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+            return text.strip()
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return ""
+    return ""
+
+
+def _norm_text(text: str) -> str:
+    return re.sub(r"\s+", "", text or "").lower()
+
+
+def _contains_term(haystack: str, term: str) -> bool:
+    needle = _norm_text(term)
+    return bool(needle) and needle in _norm_text(haystack)
+
+
+def _verify_engineering(
+    plan: dict[str, Any],
+    answer: str,
+    trace: list[dict],
+    artifacts: list[dict[str, Any]],
+    task_text: str,
+) -> dict[str, Any]:
+    """Verify 节点：不靠模型自检，做可复现的确定性检查。"""
+    errors: list[str] = []
+    warnings: list[str] = []
+    checks: list[dict[str, Any]] = []
+
+    if not answer.strip():
+        errors.append("最终回答为空")
+    checks.append({"name": "non_empty_answer", "ok": bool(answer.strip())})
+
+    artifact_texts: list[str] = []
+    for item in artifacts:
+        name = str(item.get("fileName") or "")
+        path = _find_artifact_file(item)
+        if path is None:
+            errors.append(f"产物文件不存在: {name or '(未命名)'}")
+            checks.append({"name": "artifact_exists", "ok": False, "target": name})
+            continue
+        size = path.stat().st_size
+        ok_size = size > 0
+        if not ok_size:
+            errors.append(f"产物文件为空: {name}")
+        text = _read_artifact_text(path)
+        if text:
+            artifact_texts.append(text)
+        elif path.suffix.lower() in {".docx", ".html", ".md", ".txt"}:
+            errors.append(f"产物正文无法解析: {name}")
+        checks.append(
+            {"name": "artifact_exists", "ok": ok_size, "target": name, "bytes": size}
+        )
+
+    if artifacts:
+        checks.append(
+            {
+                "name": "artifact_text",
+                "ok": bool(artifact_texts),
+                "artifacts": len(artifacts),
+            }
+        )
+
+    # 同一工具只要有一次成功，就不算整体失败；全失败才算阻断
+    tool_outcomes: dict[str, list[bool]] = {}
+    for item in trace:
+        tool = str(item.get("tool") or "")
+        if not tool:
+            continue
+        tool_outcomes.setdefault(tool, []).append(bool(item.get("ok")))
+    dead_tools = [name for name, values in tool_outcomes.items() if not any(values)]
+    if dead_tools:
+        errors.append(f"工具全部调用失败: {', '.join(dead_tools)}")
+    checks.append({"name": "tool_calls", "ok": not dead_tools, "failed": dead_tools})
+
+    allowed_tools = plan.get("allowed_tools")
+    if allowed_tools is not None:
+        allowed = set(_as_string_list(allowed_tools))
+        used = set(tool_outcomes)
+        extra = sorted(used - allowed)
+        if extra:
+            errors.append(f"计划不允许的工具被调用: {', '.join(extra)}")
+        if not allowed and used:
+            errors.append("计划要求不调用工具，但实际调用了工具")
+        checks.append(
+            {"name": "allowed_tools", "ok": not extra, "used": sorted(used), "allowed": sorted(allowed)}
+        )
+
+    must_include = _as_string_list(plan.get("must_include"))
+    combined_text = "\n".join([answer] + artifact_texts)
+    artifact_text = "\n".join(artifact_texts)
+    artifact_policy = str(plan.get("artifact_policy") or "").lower()
+    if artifact_policy not in {"none", "optional", "required"}:
+        artifact_policy = "required" if plan.get("artifact_required") else "optional"
+    for term in must_include:
+        target_text = artifact_text if artifact_policy == "required" else combined_text
+        ok = _contains_term(target_text, term)
+        if not ok:
+            where = "产物正文" if artifact_policy == "required" else "回答/产物"
+            errors.append(f"必含项缺失（{where}）: {term}")
+        checks.append({"name": "must_include", "target": term, "ok": ok})
+
+    artifact_ok = bool(artifacts) and bool(artifact_texts)
+    expected_count = max(0, int(plan.get("artifact_count") or 0))
+    if artifact_policy == "required" and expected_count == 0:
+        expected_count = 1
+    count_ok = artifact_policy != "required" or len(artifacts) >= expected_count
+    if artifact_policy == "required" and not count_ok:
+        errors.append(f"产物数量不足: 期望 {expected_count}，实际 {len(artifacts)}")
+    if artifact_policy == "none" and artifacts:
+        errors.append("计划要求不生成文件，但实际生成了产物")
+    if artifact_policy == "required" and not artifact_ok:
+        errors.append("任务要求生成可下载产物，但没有可读的产物文件")
+    if artifact_policy == "optional" and artifacts and not artifact_ok:
+        errors.append("生成了产物但正文不可读")
+    checks.append(
+        {
+            "name": "artifact_count",
+            "expected": expected_count,
+            "actual": len(artifacts),
+            "ok": count_ok,
+        }
+    )
+    checks.append(
+        {
+            "name": "artifact_policy",
+            "policy": artifact_policy,
+            "ok": (
+                (artifact_policy != "none" or not artifacts)
+                and (artifact_policy != "required" or artifact_ok)
+                and (artifact_policy != "optional" or not artifacts or artifact_ok)
+            ),
+        }
+    )
+
+    open_questions = _as_string_list(plan.get("open_questions"))
+    if open_questions:
+        warnings.append(f"计划中有待确认问题: {'；'.join(open_questions)}")
+    if plan.get("degraded"):
+        warnings.append("计划 JSON 两次解析失败，已使用确定性兜底计划")
+
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "checks": checks,
+        "must_include": must_include,
+    }
+
+
+def _repair_prompt(verification: dict[str, Any]) -> str:
+    lines = [f"- {item}" for item in verification.get("errors", [])]
+    return (
+        "【自动验收未通过】\n"
+        + "\n".join(lines)
+        + "\n\n请修正以上问题：必要时重新读取材料、重新调用写入/生成工具；"
+        "修正后给出最终回答。不要解释验收过程，不要编造事实。"
+    )
+
+
+async def _execute_call(    call: dict,
     bound: list[BoundTool],
     *,
     emit: EmitFn | None,
@@ -636,57 +1099,27 @@ async def _execute_call(
     return {"role": "tool", "tool_call_id": call.get("id"), "content": content}
 
 
-async def run_agent(
-    agent: Agent,
-    variables: dict[str, Any],
+async def _act_loop(
     *,
-    llm_config: llm.LLMConfig | None = None,
-    emit: EmitFn | None = None,
-    stop: Callable[[], bool] | None = None,
-    chat_text: str | None = None,
-) -> AgentRunResult:
-    try:
-        values = normalize_variables(agent, variables)
-    except ValueError as exc:
-        raise AgentRunError(str(exc), code="AGENT_INPUT_MISSING") from exc
-
-    if llm_config is None:
-        from app.services.settings_repo import get_llm_config
-
-        llm_config = await get_llm_config()
-    if not llm_config.configured:
-        raise AgentRunError("尚未配置 LLM API Key", code="LLM_NOT_CONFIGURED")
-
-    model = agent.model.name or llm_config.model
-    usage = AgentUsage(model=model)
-    prompt, bound, force_names, knowledge_calls = await _build_prompt_and_resources(
-        agent, values, emit=emit
-    )
-    # 零变量 Agent 的对话：消息没有可填的变量，直接追加到模板末尾，
-    # 否则固定提示词 Agent 在对话里会把用户这句话静默丢掉
-    if chat_text and chat_text.strip():
-        prompt = f"{prompt.rstrip()}\n\n用户消息：\n{chat_text.strip()}"
-
-    messages: list[dict] = []
-    if agent.prompt.system.strip():
-        messages.append({"role": "system", "content": agent.prompt.system})
-    messages.append({"role": "user", "content": prompt})
-
-    tools = [item.schema() for item in bound] if bound else None
-    trace: list[dict] = []
-    artifacts: list[dict[str, Any]] = []
-    called: set[str] = set()
+    llm_config: llm.LLMConfig,
+    agent: Agent,
+    messages: list[dict],
+    tools: list[dict] | None,
+    bound: list[BoundTool],
+    force_names: set[str],
+    force_tool_choice: str | dict | None,
+    model: str,
+    usage: AgentUsage,
+    emit: EmitFn | None,
+    stop: Callable[[], bool] | None,
+    trace: list[dict],
+    artifacts: list[dict[str, Any]],
+    called: set[str],
+    rounds: int,
+    narration_parts: list[str],
+) -> tuple[str, int]:
+    """Act 节点：现有工具调用循环，只负责执行，不管理计划/验收。"""
     forced_retry = 0
-    rounds = 0
-    answer = ""
-    force_tool_choice: str | dict | None = "auto" if tools else None
-    if force_names:
-        if len(force_names) == 1:
-            only = next(iter(force_names))
-            force_tool_choice = {"type": "function", "function": {"name": only}}
-        else:
-            force_tool_choice = "required"
-
     while True:
         if stop and stop():
             raise AgentRunError("用户取消", code="RUN_CANCELLED")
@@ -716,7 +1149,10 @@ async def run_agent(
             missing = force_names - called
             if missing and forced_retry < 1:
                 forced_retry += 1
-                names = ", ".join(item.display_name for item in bound if item.fc_name in missing)
+                names = ", ".join(
+                    item.display_name for item in bound if item.fc_name in missing
+                )
+                _append_narration(narration_parts, result.text)
                 messages.append({"role": "assistant", "content": result.text or ""})
                 messages.append(
                     {
@@ -738,7 +1174,7 @@ async def run_agent(
                 else:
                     hint = "模型没有返回任何文本"
                 raise AgentRunError(f"空回答：{hint}", code="AGENT_EMPTY_ANSWER")
-            break
+            return answer, rounds
 
         rounds += 1
         if agent.model.max_tool_rounds and rounds > agent.model.max_tool_rounds:
@@ -746,6 +1182,7 @@ async def run_agent(
                 f"工具调用超过上限 maxToolRounds={agent.model.max_tool_rounds}",
                 code="AGENT_TOOL_ROUND_LIMIT",
             )
+        _append_narration(narration_parts, result.text)
         messages.append(
             {
                 "role": "assistant",
@@ -770,6 +1207,145 @@ async def run_agent(
                     call, bound, emit=emit, trace=trace, artifacts=artifacts
                 )
             )
+
+
+async def run_agent(
+    agent: Agent,
+    variables: dict[str, Any],
+    *,
+    llm_config: llm.LLMConfig | None = None,
+    emit: EmitFn | None = None,
+    stop: Callable[[], bool] | None = None,
+    chat_text: str | None = None,
+    chat_history: str | None = None,
+    user_text: str | None = None,
+    engineering: bool = False,
+) -> AgentRunResult:
+    try:
+        values = normalize_variables(agent, variables)
+    except ValueError as exc:
+        raise AgentRunError(str(exc), code="AGENT_INPUT_MISSING") from exc
+
+    if llm_config is None:
+        from app.services.settings_repo import get_llm_config
+
+        llm_config = await get_llm_config()
+    if not llm_config.configured:
+        raise AgentRunError("尚未配置 LLM API Key", code="LLM_NOT_CONFIGURED")
+
+    model = agent.model.name or llm_config.model
+    usage = AgentUsage(model=model)
+    prompt, bound, force_names, knowledge_calls = await _build_prompt_and_resources(
+        agent, values, emit=emit
+    )
+    # 零变量 Agent 的对话：消息没有可填的变量，直接追加到模板末尾，
+    # 否则固定提示词 Agent 在对话里会把用户这句话静默丢掉
+    if chat_text and chat_text.strip():
+        prompt = f"{prompt.rstrip()}\n\n用户消息：\n{chat_text.strip()}"
+    if chat_history and chat_history.strip():
+        prompt = (
+            "【最近对话】\n"
+            f"{chat_history.strip()}\n\n"
+            "【本轮任务】\n"
+            f"{prompt}"
+        )
+
+    messages: list[dict] = []
+    if agent.prompt.system.strip():
+        messages.append({"role": "system", "content": agent.prompt.system})
+    messages.append({"role": "user", "content": prompt})
+
+    trace: list[dict] = []
+    artifacts: list[dict[str, Any]] = []
+    called: set[str] = set()
+    rounds = 0
+    answer = ""
+    narration_parts: list[str] = []
+    plan: dict[str, Any] = {}
+    verification: dict[str, Any] = {}
+    task_text = (user_text or chat_text or prompt).strip()
+
+    engineering_mode = bool(
+        engineering and (agent.model.plan_enabled or agent.model.verify_enabled)
+    )
+    act_bound = bound
+    if engineering_mode and agent.model.plan_enabled:
+        plan = await _make_plan(
+            agent,
+            prompt,
+            task_text,
+            bound,
+            llm_config,
+            model=model,
+            usage=usage,
+            stop=stop,
+            emit=emit,
+        )
+        messages.append({"role": "user", "content": _plan_block(plan)})
+        act_bound = _filter_bound_by_plan(bound, plan)
+        if plan.get("allowed_tools") is not None:
+            allowed_fc = {item.fc_name for item in act_bound}
+            force_names = {name for name in force_names if name in allowed_fc}
+
+    tools = [item.schema() for item in act_bound] if act_bound else None
+    force_tool_choice: str | dict | None = "auto" if tools else None
+    if force_names:
+        if len(force_names) == 1:
+            only = next(iter(force_names))
+            force_tool_choice = {"type": "function", "function": {"name": only}}
+        else:
+            force_tool_choice = "required"
+
+    attempts = 2 if engineering_mode and agent.model.verify_enabled else 1
+    for attempt in range(attempts):
+        artifact_start = len(artifacts)
+        trace_start = len(trace)
+        answer, rounds = await _act_loop(
+            llm_config=llm_config,
+            agent=agent,
+            messages=messages,
+            tools=tools,
+            bound=act_bound,
+            force_names=force_names,
+            force_tool_choice=force_tool_choice,
+            model=model,
+            usage=usage,
+            emit=emit,
+            stop=stop,
+            trace=trace,
+            artifacts=artifacts,
+            called=called,
+            rounds=rounds,
+            narration_parts=narration_parts,
+        )
+        if not (engineering_mode and agent.model.verify_enabled):
+            break
+        pruned = 0
+        if plan.get("artifact_policy") == "required":
+            expected = max(1, int(plan.get("artifact_count") or 1))
+            if len(artifacts) > expected:
+                pruned = len(artifacts) - expected
+                artifacts = artifacts[-expected:]
+        verification = _verify_engineering(plan, answer, trace, artifacts, task_text)
+        if pruned:
+            verification.setdefault("warnings", []).append(
+                f"模型重复生成了 {pruned} 个多余产物，已只保留最新 {len(artifacts)} 个用于交付"
+            )
+        verification["attempt"] = attempt + 1
+        if emit:
+            await emit("verification", verification)
+        if verification["ok"]:
+            break
+        if attempt >= attempts - 1:
+            detail = "；".join(verification.get("errors") or ["未知原因"])
+            raise AgentRunError(
+                f"确定性验收未通过：{detail}", code="AGENT_VERIFY_FAILED"
+            )
+        # 失败轮次的产物和轨迹不并入最终交付，避免修复成功后重复挂出旧文件
+        del artifacts[artifact_start:]
+        del trace[trace_start:]
+        messages.append({"role": "assistant", "content": answer})
+        messages.append({"role": "user", "content": _repair_prompt(verification)})
 
     if agent.output.schema_ is not None:
         try:
@@ -823,6 +1399,9 @@ async def run_agent(
         agent_id=agent.id,
         outputs=outputs,
         text=text,
+        narration="\n\n".join(narration_parts).strip(),
+        plan=plan,
+        verification=verification,
         tokens=usage.tokens,
         cost=round(usage.cost, 6),
         steps=usage.steps,
