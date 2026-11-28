@@ -28,7 +28,7 @@ docs/
 - **Agent 可以零变量**：`variables=[]` 合法。新建 Agent 默认零变量；Agent 直聊时用户消息会追加到模板末尾，不会静默丢弃。_这是步骤 5 前取消的限制。_
 - **Flow v2 只有六类节点**：`start / agent / condition / loop / human / end`。`dslVersion=2`；旧 DSL 在 update / publish / validate / run 四个入口返回 `422 FLOW_DSL_LEGACY`。
 
-- **R6.0 版本管理**：草稿层（`agents` / `flows`）可编辑；发布层（`agent_versions` / `flow_versions`）只追加、不可变。发布时记录配置指纹、工具/MCP/知识库指纹、`git commit + dirty`，并绑定各 Agent 节点的发布版本。发布不检查内容是否有改动（同配置可再发一版）；版本名必填、说明可留空。自动保存不产生版本；Flow 首次发布从 v1 → v2。
+- **R6.0 版本管理**：草稿层（`agents` / `flows`）可编辑；发布层（`agent_versions` / `flow_versions`）只追加、不可变。发布时记录配置指纹、工具/MCP/知识库指纹、启动时固定的代码 commit，并绑定各 Agent 节点的发布版本。发布不检查内容是否有改动（同配置可再发一版）；版本名必填、说明可留空。自动保存不产生版本；Flow 首次发布从 v1 → v2。
   - **运行口径**：始终使用当前保存的草稿；`runs.manifest_json` 同时记录发布指针与当前指纹，两者不一致时 `version_mode=draft`，评测默认只认 `published`。
   - **回滚口径**：把发布指针指回历史版本 + 该版本快照写回草稿，不新增版本、不删除历史、不改任何 Agent 版本号；后续发布按 `MAX(version)+1` 继续。
   - **升级兼容**：后端启动时对存量 Agent / v2 Flow 登记一次基线 v1（`note=基线导入`），只跑一次。

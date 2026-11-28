@@ -55,6 +55,9 @@ async def test_agent_publish_creates_version_even_without_changes(client):
     assert rows[0]["configHash"] == rows[1]["configHash"]
     assert rows[0]["manifest"]["configHash"] == rows[0]["configHash"]
     assert "code" in rows[0]["manifest"]
+    # 代码版本只记录启动时 HEAD，不再带工作区脏标记
+    assert "dirty" not in rows[0]["manifest"]["code"]
+    assert "codeDirty" not in rows[0]
 
 
 @pytest.mark.asyncio

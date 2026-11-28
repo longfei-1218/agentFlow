@@ -67,7 +67,10 @@ export function LlmSettingsModal() {
         text: `${result.message}（${result.latencyMs} ms）`,
       });
     } catch (err) {
-      setFeedback({ kind: "error", text: err instanceof Error ? err.message : "测试失败" });
+      setFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "测试失败",
+      });
     } finally {
       setBusy(null);
     }
@@ -81,10 +84,15 @@ export function LlmSettingsModal() {
       setApiKey("");
       setFeedback({
         kind: "ok",
-        text: saved.configured ? "已保存，运行时会用这份配置" : "已保存，但 API Key 为空，仍然无法运行模型节点",
+        text: saved.configured
+          ? "已保存，运行时会用这份配置"
+          : "已保存，但 API Key 为空，仍然无法运行模型节点",
       });
     } catch (err) {
-      setFeedback({ kind: "error", text: err instanceof Error ? err.message : "保存失败" });
+      setFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "保存失败",
+      });
     } finally {
       setBusy(null);
     }
@@ -94,31 +102,51 @@ export function LlmSettingsModal() {
     setBusy("save");
     try {
       const saved = await save({ apiKey: "" });
-      setFeedback({ kind: saved.configured ? "error" : "ok", text: saved.configured ? "已清空库里的 Key，将回落到 .env" : "已清空 API Key" });
+      setFeedback({
+        kind: saved.configured ? "error" : "ok",
+        text: saved.configured
+          ? "已清空库里的 Key，将回落到 .env"
+          : "已清空 API Key",
+      });
     } catch (err) {
-      setFeedback({ kind: "error", text: err instanceof Error ? err.message : "清空失败" });
+      setFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "清空失败",
+      });
     } finally {
       setBusy(null);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={close}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
+      onClick={close}
+    >
       <div
         className="card w-[480px] max-h-[90vh] overflow-y-auto p-5"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-1">
           <div className="text-[15px] font-semibold">模型设置</div>
-          <button className="text-ink-3 hover:text-ink" onClick={close}><X size={16} /></button>
+          <button className="text-ink-3 hover:text-ink" onClick={close}>
+            <X size={16} />
+          </button>
         </div>
         <div className="text-[11px] text-ink-3 mb-4 leading-relaxed">
-          OpenAI 兼容接口。Key 只存在后端数据库，界面只回脱敏预览；这里的配置优先于 <span className="font-mono">.env</span>。
+          OpenAI 兼容接口。Key
+          只存在后端数据库，界面只回脱敏预览；这里的配置优先于{" "}
+          <span className="font-mono">.env</span>。
         </div>
 
         <label className="block mb-3">
           <span className="block mb-1 text-[12px] text-ink-2">Base URL</span>
-          <input className="field font-mono" value={baseUrl} placeholder="https://api.openai.com/v1" onChange={(e) => setBaseUrl(e.target.value)} />
+          <input
+            className="field font-mono"
+            value={baseUrl}
+            placeholder="https://api.openai.com/v1"
+            onChange={(e) => setBaseUrl(e.target.value)}
+          />
         </label>
 
         <div className="grid grid-cols-2 gap-3">
@@ -132,17 +160,30 @@ export function LlmSettingsModal() {
               onChange={(e) => setModel(e.target.value)}
             />
             <datalist id="llm-model-options">
-              {models.map((item) => <option key={item} value={item} />)}
+              {models.map((item) => (
+                <option key={item} value={item} />
+              ))}
             </datalist>
             {models.length > 0 && model && !models.includes(model) && (
               <span className="block mt-1 text-[11px] text-warn">
-                该网关支持：{models.slice(0, 4).join(" / ")}{models.length > 4 ? " …" : ""}
+                该网关支持：{models.slice(0, 4).join(" / ")}
+                {models.length > 4 ? " …" : ""}
               </span>
             )}
           </label>
           <label className="block mb-3">
-            <span className="block mb-1 text-[12px] text-ink-2">Temperature</span>
-            <input className="field" type="number" min={0} max={2} step={0.1} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
+            <span className="block mb-1 text-[12px] text-ink-2">
+              Temperature
+            </span>
+            <input
+              className="field"
+              type="number"
+              min={0}
+              max={2}
+              step={0.1}
+              value={temperature}
+              onChange={(e) => setTemperature(e.target.value)}
+            />
           </label>
         </div>
 
@@ -150,7 +191,9 @@ export function LlmSettingsModal() {
           <span className="block mb-1 text-[12px] text-ink-2">
             API Key
             {view?.hasApiKey && (
-              <span className="ml-1 text-ink-3">· 已存 {view.apiKeyPreview}，留空则不修改</span>
+              <span className="ml-1 text-ink-3">
+                · 已存 {view.apiKeyPreview}，留空则不修改
+              </span>
             )}
           </span>
           <input
@@ -163,7 +206,11 @@ export function LlmSettingsModal() {
         </label>
 
         {view?.hasApiKey && (
-          <button className="text-[11px] text-danger hover:underline mb-2" onClick={() => void handleClearKey()} disabled={busy !== null}>
+          <button
+            className="text-[11px] text-danger hover:underline mb-2"
+            onClick={() => void handleClearKey()}
+            disabled={busy !== null}
+          >
             清除已保存的 Key
           </button>
         )}
@@ -176,24 +223,41 @@ export function LlmSettingsModal() {
                 : "border-ok/30 bg-emerald-50 text-ok"
             }`}
           >
-            {feedback?.kind === "error" ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
+            {feedback?.kind === "error" ? (
+              <AlertTriangle size={14} />
+            ) : (
+              <CheckCircle2 size={14} />
+            )}
             <span className="break-all">{feedback?.text ?? error}</span>
           </div>
         )}
 
         <div className="text-[11px] text-ink-3 mt-3 leading-relaxed">
-          没有真实 Key 时，可先跑本地假模型：<span className="font-mono">python -m uvicorn tools.fake_llm:app --port 8899</span>，
-          再把 Base URL 填成 <span className="font-mono">http://127.0.0.1:8899/v1</span>、Key 填任意非空、模型填 <span className="font-mono">fake-model</span>。
+          没有真实 Key 时，可先跑本地假模型：{" "}
         </div>
 
         <div className="flex items-center gap-2 mt-4">
           <span className="text-[11px] text-ink-3">
-            {loading ? "读取中…" : view?.source === "db" ? "来源：界面配置" : view?.source === "env" ? "来源：.env" : "来源：未配置"}
+            {loading
+              ? "读取中…"
+              : view?.source === "db"
+                ? "当前模型：界面已配置"
+                : view?.source === "env"
+                  ? "当前模型：.env"
+                  : "当前模型：未配置"}
           </span>
-          <button className="btn ml-auto" onClick={() => void handleTest()} disabled={busy !== null}>
+          <button
+            className="btn ml-auto"
+            onClick={() => void handleTest()}
+            disabled={busy !== null}
+          >
             {busy === "test" ? "测试中…" : "测试连接"}
           </button>
-          <button className="btn-primary" onClick={() => void handleSave()} disabled={busy !== null}>
+          <button
+            className="btn-primary"
+            onClick={() => void handleSave()}
+            disabled={busy !== null}
+          >
             {busy === "save" ? "保存中…" : "保存"}
           </button>
         </div>

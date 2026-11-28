@@ -146,7 +146,6 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--worker
 ARG APP_VERSION=1.1
 ARG GIT_COMMIT=unknown
 ARG APP_BRANCH=unknown
-ARG APP_DIRTY=false
 ARG BUILD_TIME=unknown
 LABEL org.opencontainers.image.version=$APP_VERSION \
       org.opencontainers.image.revision=$GIT_COMMIT \
@@ -154,7 +153,6 @@ LABEL org.opencontainers.image.version=$APP_VERSION \
 ENV APP_VERSION=$APP_VERSION \
     GIT_COMMIT=$GIT_COMMIT \
     APP_BRANCH=$APP_BRANCH \
-    APP_DIRTY=$APP_DIRTY \
     BUILD_TIME=$BUILD_TIME
 ```
 
@@ -300,17 +298,16 @@ python -m venv .venv
 
 单容器没有 `.git`，`app/services/code_meta.py` 已经支持 build 参数 fallback：
 
-1. 构建时传入 `APP_VERSION`、`GIT_COMMIT`、`APP_BRANCH`、`APP_DIRTY`、`BUILD_TIME`；
-2. `code_meta.git_meta()` 优先读 git；git 不可用时读 `APP_COMMIT`/`GIT_COMMIT`、`APP_BRANCH`/`GIT_BRANCH`、`APP_DIRTY`/`GIT_DIRTY`；
-3. `/api/health` 返回 `version`、`commit`、`branch`、`dirty`、`buildTime`；
+1. 构建时传入 `APP_VERSION`、`GIT_COMMIT`、`APP_BRANCH`、`BUILD_TIME`；
+2. 应用启动时读取一次 HEAD，运行期保持不变；git 不可用时读 `APP_COMMIT`/`GIT_COMMIT`、`APP_BRANCH`/`GIT_BRANCH`；
+3. `/api/health` 返回 `version`、`commit`、`branch`、`buildTime`；
 4. 版本快照和 `run_manifest` 继续记录 commit，保证 R6 质量归因可定位。
 
 源码包/镜像构建示例：
 
 ```powershell
 $sha = git rev-parse --short HEAD
-$dirty = if (git status --porcelain) { "true" } else { "false" }
-docker build --build-arg GIT_COMMIT=$sha --build-arg APP_BRANCH=main --build-arg APP_DIRTY=$dirty -t agentflow-studio:1.1 .
+docker build --build-arg GIT_COMMIT=$sha --build-arg APP_BRANCH=main -t agentflow-studio:1.1 .
 ```
 
 没有 `.git` 时至少要传 `GIT_COMMIT`，否则快照里的 commit 仍会是 `null`。

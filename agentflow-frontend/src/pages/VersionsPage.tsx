@@ -370,7 +370,11 @@ export function VersionsPage() {
                     <div className="text-[15px] font-semibold">{current.name}</div>
                     <div className="text-[11px] text-ink-3 mt-0.5">
                       当前保存内容 → 发布指针 v{current.publish.publishedVersion || 0}
-                      {current.publish.ahead ? " · 草稿有未发布改动（运行使用草稿）" : " · 草稿与发布版一致"}
+                      {current.publish.unpublished
+                        ? " · 尚未发布"
+                        : current.publish.ahead
+                          ? " · 草稿有未发布改动（运行使用草稿）"
+                          : " · 草稿与发布版一致"}
                     </div>
                   </div>
                   <StateChips state={current} />
