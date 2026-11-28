@@ -13,6 +13,7 @@ import hmac
 import re
 import secrets
 import sqlite3
+import string
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -38,6 +39,14 @@ class PhoneAlreadyRegistered(ValueError):
 
 
 class PasswordInvalid(ValueError):
+    pass
+
+
+class CurrentPasswordInvalid(ValueError):
+    pass
+
+
+class PasswordUnchanged(ValueError):
     pass
 
 
@@ -69,9 +78,20 @@ def _unb64(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + padding)
 
 
+def validate_password(password: str) -> None:
+    """密码策略：8–128 位，必须同时包含字母、数字和符号。"""
+    if not isinstance(password, str) or not 8 <= len(password) <= 128:
+        raise PasswordInvalid("密码需为 8–128 位")
+    if not any(ch.isascii() and ch.isalpha() for ch in password):
+        raise PasswordInvalid("密码必须包含字母")
+    if not any(ch.isdigit() for ch in password):
+        raise PasswordInvalid("密码必须包含数字")
+    if not any(ch in string.punctuation for ch in password):
+        raise PasswordInvalid("密码必须包含符号（如 !@#$%^&*）")
+
+
 def hash_password(password: str) -> str:
-    if len(password) < 8:
-        raise PasswordInvalid("密码至少 8 位")
+    validate_password(password)
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(
         password.encode("utf-8"),
@@ -144,6 +164,31 @@ async def authenticate(phone: str, password: str) -> AuthUser | None:
     if not verify_password(password, row["password_hash"]):
         return None
     return _row_to_user(row)
+
+
+async def change_password(user_id: str, current_password: str, new_password: str) -> None:
+    """校验旧密码、强度和新旧差异后更新密码；会话吊销由调用方负责。"""
+    row = await db.fetchone(
+        "SELECT password_hash FROM users WHERE id = ? AND status = 'active'", (user_id,)
+    )
+    if row is None or not verify_password(current_password, row["password_hash"]):
+        raise CurrentPasswordInvalid("当前密码错误")
+    validate_password(new_password)
+    if verify_password(new_password, row["password_hash"]):
+        raise PasswordUnchanged("新密码不能与当前密码相同")
+
+    await db.execute(
+        "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+        (hash_password(new_password), utc_now(), user_id),
+    )
+
+
+async def revoke_user_sessions(user_id: str) -> None:
+    """改密后吊销该用户全部旧会话，避免其他设备继续使用旧 Cookie。"""
+    await db.execute(
+        "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+        (utc_now(), user_id),
+    )
 
 
 def _hash_token(token: str) -> str:

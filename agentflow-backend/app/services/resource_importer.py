@@ -21,7 +21,14 @@ from app.models.mcp import MCPServerCreate, MCPServerDef
 from app.models.resource import ResourceImportResult
 from app.models.tool import ToolCreate
 from app.resources import catalog
-from app.services import knowledge_repo, mcp_client, mcp_repo, tool_repo
+from app.services import (
+    agent_file_repo,
+    knowledge_repo,
+    mcp_client,
+    mcp_repo,
+    skill_repo,
+    tool_repo,
+)
 from app.services.event_bus import utc_now
 from app.services.tenancy import require_owner
 
@@ -365,11 +372,15 @@ async def overview() -> dict[str, Any]:
     tools = await tool_repo.list_tools()
     servers = await mcp_repo.list_servers()
     knowledge = await knowledge_repo.list_kbs()
+    files = await agent_file_repo.list_files()
+    skills = await skill_repo.list_skills()
     return {
         "ownerId": _owner(),
         "builtinTools": catalog.list_builtins(),
         "tools": [tool.model_dump(by_alias=True) for tool in tools],
         "mcpServers": [server.model_dump(by_alias=True) for server in servers],
         "knowledgeBases": [kb.model_dump(by_alias=True) for kb in knowledge],
+        "files": [item.model_dump(by_alias=True) for item in files],
+        "skills": [item.model_dump(by_alias=True) for item in skills],
     }
 

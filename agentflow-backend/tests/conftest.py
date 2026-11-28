@@ -11,7 +11,7 @@ from app.services.event_bus import event_bus
 from app.services.llm import LLMDelta
 
 TEST_PHONE = "13800138000"
-TEST_PASSWORD = "test-password-123"
+TEST_PASSWORD = "Test-pass-123!"
 
 
 @pytest_asyncio.fixture

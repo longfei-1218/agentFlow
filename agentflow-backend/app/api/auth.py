@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.api.deps import current_user
 from app.config import settings
-from app.models.auth import AuthUser, LoginRequest, RegisterRequest
+from app.models.auth import AuthUser, ChangePasswordRequest, LoginRequest, RegisterRequest
 from app.services import auth_repo
 
 
@@ -81,6 +81,33 @@ async def logout(request: Request):
         secure=settings.AUTH_COOKIE_SECURE,
         samesite=settings.AUTH_COOKIE_SAMESITE,
     )
+    return response
+
+
+@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
+async def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    user: AuthUser = Depends(current_user),
+):
+    try:
+        await auth_repo.change_password(user.id, payload.current_password, payload.new_password)
+    except auth_repo.PasswordInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except auth_repo.PasswordUnchanged as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except auth_repo.CurrentPasswordInvalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # 改密后所有旧会话失效；当前浏览器发一个新 Cookie，避免用户被自己踢下线。
+    await auth_repo.revoke_user_sessions(user.id)
+    token, expires_at = await auth_repo.create_session(
+        user.id,
+        user_agent=request.headers.get("user-agent", ""),
+        ip=_client_ip(request),
+    )
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    _set_session_cookie(response, token, expires_at)
     return response
 
 

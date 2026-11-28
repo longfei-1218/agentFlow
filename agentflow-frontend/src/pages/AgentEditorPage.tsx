@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Bot, CheckCircle2, Database, Plug, Plus, Rocket, Save, Trash2, Wrench } from "lucide-react";
+import { ArrowLeft, Bot, CheckCircle2, Database, FileText, Plug, Plus, Rocket, Save, Sparkles, Trash2, Upload, Wrench } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { agentsApi } from "@/api/agents";
 import { ApiError } from "@/api/client";
 import { knowledgeApi, type KnowledgeBase } from "@/api/knowledge";
 import { mcpApi, type MCPServer, type MCPToolInfo } from "@/api/mcp";
+import { filesApi, skillsApi } from "@/api/resources";
 import { toolsApi, type ToolDef } from "@/api/tools";
 import { AgentChatPanel } from "@/components/agents/AgentChatPanel";
+import { FileUploadDialog } from "@/components/resources/FileUploadDialog";
+import { SkillUploadDialog } from "@/components/resources/SkillUploadDialog";
 import { ActionFeedbackDialog, type FeedbackPayload } from "@/components/ui/ActionFeedbackDialog";
 import { PublishDialog } from "@/components/versions/PublishDialog";
 import { useSettingsStore } from "@/store/settingsStore";
+import type { AgentFile, Skill } from "@/types/library";
 import {
   VARIABLE_TYPES,
   emptyVariable,
@@ -39,11 +43,28 @@ const KIND_META: Record<ResourceKind, { label: string; icon: typeof Wrench }> = 
   tool: { label: "工具", icon: Wrench },
   mcp: { label: "MCP", icon: Plug },
   knowledge: { label: "知识库", icon: Database },
+  file: { label: "文件", icon: FileText },
+  skill: { label: "Skill", icon: Sparkles },
 };
 
-// 新建资源只允许 MCP / 工具；已有知识库资源仍会显示，避免编辑老 Agent 时丢配置。
-const ADDABLE_KINDS: ResourceKind[] = ["tool", "mcp"];
+// 新建资源可追加工具 / MCP / 文件 / Skill；已有知识库资源仍会显示，避免编辑老 Agent 时丢配置。
+const ADDABLE_KINDS: ResourceKind[] = ["tool", "mcp", "file", "skill"];
 const KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+
+function defaultAlias(name: string, fallback: string): string {
+  const base = name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "");
+  return (base || fallback).slice(0, 64);
+}
+
+function uniqueAlias(name: string, fallback: string, resources: AgentResource[]): string {
+  const base = defaultAlias(name, fallback);
+  const used = new Set(resources.map((item) => item.alias));
+  if (!used.has(base)) return base;
+  let index = 2;
+  while (used.has(`${base}_${index}`.slice(0, 64))) index += 1;
+  return `${base}_${index}`.slice(0, 64);
+}
 
 function emptyResource(kind: ResourceKind = "tool"): AgentResource {
   return { kind, id: "", alias: "", tools: [], queryVar: "query", topK: 4, rerank: false };
@@ -122,6 +143,10 @@ export function AgentEditorPage() {
   const [tools, setTools] = useState<ToolDef[]>([]);
   const [servers, setServers] = useState<MCPServer[]>([]);
   const [knowledgeBases, setKnowledgeBases] = useState<KnowledgeBase[]>([]);
+  const [files, setFiles] = useState<AgentFile[]>([]);
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [fileUploadOpen, setFileUploadOpen] = useState(false);
+  const [skillUploadOpen, setSkillUploadOpen] = useState(false);
   const [mcpTools, setMcpTools] = useState<Record<string, MCPToolInfo[]>>({});
   const [probeError, setProbeError] = useState<Record<string, string>>({});
   const [probing, setProbing] = useState<Record<string, boolean>>({});
@@ -135,6 +160,8 @@ export function AgentEditorPage() {
       toolsApi.list().then(setTools).catch(() => []),
       mcpApi.list().then(setServers).catch(() => []),
       knowledgeApi.list().then(setKnowledgeBases).catch(() => []),
+      filesApi.list().then(setFiles).catch(() => []),
+      skillsApi.list().then(setSkills).catch(() => []),
     ]);
   }, [loadModels]);
 
@@ -190,9 +217,14 @@ export function AgentEditorPage() {
       tool: tools.map((tool) => ({ id: tool.id, name: tool.name })),
       mcp: servers.map((server) => ({ id: server.id, name: server.name })),
       knowledge: knowledgeBases.map((kb) => ({ id: kb.id, name: kb.name })),
+      file: files.map((file) => ({ id: file.id, name: file.filename })),
+      skill: skills.map((skill) => ({
+        id: skill.id,
+        name: `${skill.name}${skill.isOwner ? "" : "（公共）"}`,
+      })),
     };
     return map;
-  }, [tools, servers, knowledgeBases]);
+  }, [tools, servers, knowledgeBases, files, skills]);
 
   const stringVariables = form?.variables.filter((variable) => variable.type === "string") ?? [];
 
@@ -228,12 +260,46 @@ export function AgentEditorPage() {
     if (!form) return;
     const resource = form.resources[index];
     const option = resourceOptions[resource.kind].find((item) => item.id === targetId);
-    patchResource(index, { id: targetId, alias: resource.alias || option?.name || "", tools: [] });
+    patchResource(index, {
+      id: targetId,
+      alias: resource.alias || defaultAlias(option?.name ?? "", resource.kind),
+      tools: [],
+    });
   };
 
   const appendToken = (token: string) => {
     if (!form) return;
     patch({ prompt: { ...form.prompt, template: `${form.prompt.template}${form.prompt.template.endsWith("\n") ? "" : "\n"}${token}` } });
+  };
+
+  const attachUploadedFile = (file: AgentFile) => {
+    if (!form) return;
+    const alias = uniqueAlias(file.filename, "file", form.resources);
+    const resource: AgentResource = { ...emptyResource("file"), id: file.id, alias };
+    setFiles((prev) => [file, ...prev.filter((item) => item.id !== file.id)]);
+    patch({
+      resources: [...form.resources, resource],
+      prompt: {
+        ...form.prompt,
+        template: `${form.prompt.template}${form.prompt.template.endsWith("\n") ? "" : "\n"}${resourceToken(resource)}`,
+      },
+    });
+    setNotice(`已上传「${file.filename}」，并插入 ${resourceToken(resource)}`);
+  };
+
+  const attachUploadedSkill = (skill: Skill) => {
+    if (!form) return;
+    const alias = uniqueAlias(skill.name, "skill", form.resources);
+    const resource: AgentResource = { ...emptyResource("skill"), id: skill.id, alias };
+    setSkills((prev) => [skill, ...prev.filter((item) => item.id !== skill.id)]);
+    patch({
+      resources: [...form.resources, resource],
+      prompt: {
+        ...form.prompt,
+        template: `${form.prompt.template}${form.prompt.template.endsWith("\n") ? "" : "\n"}${resourceToken(resource)}`,
+      },
+    });
+    setNotice(`已上传 Skill「${skill.name}」，并插入 ${resourceToken(resource)}`);
   };
 
   const resolvedOutputSchema = () => {
@@ -545,7 +611,7 @@ export function AgentEditorPage() {
               <textarea className="field font-mono min-h-[140px]" value={form.prompt.template} onChange={(event) => patch({ prompt: { ...form.prompt, template: event.target.value } })} />
             </div>
             <div className="text-[11px] text-ink-3 mt-1 leading-relaxed">
-              变量写 {"{{key}}"}。资源引用要独立成 token：{"@kb[别名]"}、{"@tool[别名]"}、{"@mcp[别名.工具]"}；不写 token 时，工具/MCP 仍作为模型可自行选择的候选。
+              变量写 {"{{key}}"}。资源引用要独立成 token：{"@kb[别名]"}、{"@tool[别名]"}、{"@mcp[别名.工具]"}、{"@file[别名]"}、{"@skill[别名]"}；不写 token 时，工具/MCP 仍作为模型可自行选择的候选，文件和 Skill 不会注入。
             </div>
           </section>
 
@@ -643,17 +709,28 @@ export function AgentEditorPage() {
           </section>
 
           <section className="px-5 py-4">
-            <div className="flex items-center gap-2">
-              <div className="section-title flex-1">资源导入（MCP &amp; 工具）</div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="section-title flex-1 min-w-[120px]">资源（MCP / 工具 / 文件 / Skill）</div>
+              <button className="btn !py-1" onClick={() => setFileUploadOpen(true)}>
+                <Upload size={12} className="inline mr-1 -mt-0.5" />上传文件
+              </button>
+              <button className="btn !py-1" onClick={() => setSkillUploadOpen(true)}>
+                <Sparkles size={12} className="inline mr-1 -mt-0.5" />上传 Skill
+              </button>
               <button className="btn !py-1" onClick={() => patch({ resources: [...form.resources, emptyResource()] })}>
                 <Plus size={12} className="inline mr-1 -mt-0.5" />添加
               </button>
+            </div>
+            <div className="text-[11px] text-ink-3 mt-1 mb-2 leading-relaxed">
+              文件和 Skill 上传后会自动挂到当前 Agent 并插入引用 token。运行时只注入提示词里写了 {"@file[别名]"} / {"@skill[别名]"} 的资源；公共 Skill 只读，其他账号可挂载。
             </div>
             <div className="space-y-2 mt-2">
               {form.resources.map((resource, index) => {
                 const Icon = KIND_META[resource.kind].icon;
                 const options = resourceOptions[resource.kind];
                 const selected = options.find((item) => item.id === resource.id);
+                const selectedFile = resource.kind === "file" ? files.find((item) => item.id === resource.id) : null;
+                const selectedSkill = resource.kind === "skill" ? skills.find((item) => item.id === resource.id) : null;
                 const knownTools = mcpTools[resource.id] ?? [];
                 const kindOptions: ResourceKind[] = resource.kind === "knowledge" ? ["knowledge", ...ADDABLE_KINDS] : ADDABLE_KINDS;
                 return (
@@ -664,7 +741,7 @@ export function AgentEditorPage() {
                         {kindOptions.map((kind) => <option key={kind} value={kind}>{KIND_META[kind].label}</option>)}
                       </select>
                       <select className="field !py-1 flex-1" value={resource.id} onChange={(event) => changeResourceTarget(index, event.target.value)}>
-                        <option value="">选择{resource.kind === "knowledge" ? "知识库" : resource.kind === "mcp" ? " MCP" : "工具"}</option>
+                        <option value="">选择{KIND_META[resource.kind].label}</option>
                         {options.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                         {resource.id && !selected && <option value={resource.id}>{resource.id}（不存在）</option>}
                       </select>
@@ -678,6 +755,22 @@ export function AgentEditorPage() {
                         插入引用
                       </button>
                     </div>
+
+                    {resource.kind === "file" && (
+                      <div className="mt-1.5 text-[11px] text-ink-3">
+                        {selectedFile
+                          ? `已抽取 ${selectedFile.textChars.toLocaleString()} 字${selectedFile.truncated ? "（超长，已截断）" : ""}；运行时注入 @file 文本。`
+                          : "从文件库选择，或点右上角「上传文件」。"}
+                      </div>
+                    )}
+
+                    {resource.kind === "skill" && (
+                      <div className="mt-1.5 text-[11px] text-ink-3">
+                        {selectedSkill
+                          ? `${selectedSkill.isOwner ? "自有" : "公共只读"} Skill · ${selectedSkill.description || "未填写描述"}；运行时注入 SKILL.md 内容。`
+                          : "从 Skill 库选择，或点右上角「上传 Skill」。"}
+                      </div>
+                    )}
 
                     {resource.kind === "mcp" && (
                       <div className="mt-2">
@@ -725,7 +818,7 @@ export function AgentEditorPage() {
                   </div>
                 );
               })}
-              {form.resources.length === 0 && <div className="text-[11px] text-ink-3">纯提示词 Agent 可以不导入资源；这里默认挂 MCP 和工具，已有知识库资源仍可保留。</div>}
+              {form.resources.length === 0 && <div className="text-[11px] text-ink-3">纯提示词 Agent 可以不挂资源；需要文档或 Skill 时，点上方「上传文件」「上传 Skill」，也可以挂工具、MCP 和已有知识库。</div>}
             </div>
           </section>
             </div>
@@ -740,6 +833,17 @@ export function AgentEditorPage() {
         busy={publishing}
         onClose={() => setPublishOpen(false)}
         onConfirm={(versionName, note) => void publish(versionName, note)}
+      />
+
+      <FileUploadDialog
+        open={fileUploadOpen}
+        onClose={() => setFileUploadOpen(false)}
+        onUploaded={attachUploadedFile}
+      />
+      <SkillUploadDialog
+        open={skillUploadOpen}
+        onClose={() => setSkillUploadOpen(false)}
+        onUploaded={attachUploadedSkill}
       />
 
       <ActionFeedbackDialog feedback={feedback} onClose={() => setFeedback(null)} />

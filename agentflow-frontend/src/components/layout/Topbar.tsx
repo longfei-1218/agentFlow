@@ -1,7 +1,8 @@
-import { useRef } from "react";
-import { Download, FileUp, LogOut, Plus, Settings } from "lucide-react";
+import { useRef, useState } from "react";
+import { Download, FileUp, KeyRound, LogOut, Plus, Settings } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
+import { ChangePasswordModal } from "@/components/auth/ChangePasswordModal";
 import { flowsApi } from "@/api/flows";
 import { useFlowStore } from "@/store/flowStore";
 import { useNodeTypeStore } from "@/store/nodeTypeStore";
@@ -16,6 +17,7 @@ const titles: Record<string, string> = {
   "/versions": "版本管理",
   "/tools": "工具管理",
   "/knowledge": "知识库",
+  "/skills": "Skill 管理",
   "/eval": "评测回归",
 };
 
@@ -28,6 +30,7 @@ export function Topbar() {
   const location = useLocation();
   const navigate = useNavigate();
   const fileRef = useRef<HTMLInputElement>(null);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const flow = useFlowStore((s) => s.flow);
   const engine = useNodeTypeStore((s) => s.engine);
   const openSettings = useSettingsStore((s) => s.openModal);
@@ -91,6 +94,11 @@ export function Topbar() {
             {user.phoneMasked}
           </span>
         )}
+        {user && (
+          <button className="btn" title="修改当前账号密码" onClick={() => setPasswordOpen(true)}>
+            <KeyRound size={14} className="inline mr-1.5 -mt-0.5" />改密码
+          </button>
+        )}
         <button
           className="btn"
           title="退出登录"
@@ -126,6 +134,7 @@ export function Topbar() {
           </>
         )}
       </div>
+      <ChangePasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
     </header>
   );
 }

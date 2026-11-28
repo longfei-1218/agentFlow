@@ -23,7 +23,7 @@ BASE_AGENT = {
 }
 
 
-async def _new_logged_in_client(phone: str, password: str = "other-password-123") -> httpx.AsyncClient:
+async def _new_logged_in_client(phone: str, password: str = "Other-pass-123!") -> httpx.AsyncClient:
     user = await auth_repo.create_user(phone, password)
     token, _expires = await auth_repo.create_session(user.id)
     http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
@@ -47,7 +47,7 @@ async def test_register_login_logout_roundtrip(client):
     ) as http:
         registered = await http.post(
             "/api/auth/register",
-            json={"phone": "13900139000", "password": "register-pass-123"},
+            json={"phone": "13900139000", "password": "Register-pass-123!"},
         )
         assert registered.status_code == 201, registered.text
         assert registered.json()["phoneMasked"] == "139****9000"
@@ -63,7 +63,7 @@ async def test_register_login_logout_roundtrip(client):
 
         login = await http.post(
             "/api/auth/login",
-            json={"phone": "13900139000", "password": "register-pass-123"},
+            json={"phone": "13900139000", "password": "Register-pass-123!"},
         )
         assert login.status_code == 200, login.text
         assert (await http.get("/api/agents")).status_code == 200
@@ -82,19 +82,19 @@ async def test_register_rejects_duplicate_and_invalid_phone(client):
     ) as http:
         first = await http.post(
             "/api/auth/register",
-            json={"phone": "13700137000", "password": "register-pass-123"},
+            json={"phone": "13700137000", "password": "Register-pass-123!"},
         )
         assert first.status_code == 201
 
         duplicate = await http.post(
             "/api/auth/register",
-            json={"phone": "13700137000", "password": "another-pass-123"},
+            json={"phone": "13700137000", "password": "Another-pass-123!"},
         )
         assert duplicate.status_code == 409
 
         invalid = await http.post(
             "/api/auth/register",
-            json={"phone": "12345", "password": "another-pass-123"},
+            json={"phone": "12345", "password": "Another-pass-123!"},
         )
         assert invalid.status_code == 422
 
@@ -153,6 +153,79 @@ async def test_all_resource_lists_and_flows_are_scoped(client):
         assert (await other.get("/api/versions")).json() == []
     finally:
         await other.aclose()
+
+
+@pytest.mark.asyncio
+async def test_register_password_policy_and_change_password(client):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        # 没有符号的密码不能注册
+        weak = await http.post(
+            "/api/auth/register",
+            json={"phone": "13300133000", "password": "Weakpass123"},
+        )
+        assert weak.status_code == 422
+
+        registered = await http.post(
+            "/api/auth/register",
+            json={"phone": "13300133000", "password": "Register-pass-123!"},
+        )
+        assert registered.status_code == 201, registered.text
+        old_token = http.cookies.get(auth_repo.SESSION_COOKIE)
+        assert old_token
+
+        wrong_current = await http.post(
+            "/api/auth/change-password",
+            json={"currentPassword": "wrong-pass-123!", "newPassword": "Better-pass-456#"},
+        )
+        assert wrong_current.status_code == 400
+
+        weak_new = await http.post(
+            "/api/auth/change-password",
+            json={"currentPassword": "Register-pass-123!", "newPassword": "Weakpass123"},
+        )
+        assert weak_new.status_code == 422
+
+        unchanged = await http.post(
+            "/api/auth/change-password",
+            json={
+                "currentPassword": "Register-pass-123!",
+                "newPassword": "Register-pass-123!",
+            },
+        )
+        assert unchanged.status_code == 422
+
+        changed = await http.post(
+            "/api/auth/change-password",
+            json={
+                "currentPassword": "Register-pass-123!",
+                "newPassword": "Better-pass-456#",
+            },
+        )
+        assert changed.status_code == 204, changed.text
+        new_token = http.cookies.get(auth_repo.SESSION_COOKIE)
+        assert new_token and new_token != old_token
+        assert (await http.get("/api/auth/me")).status_code == 200
+
+        # 改密前签发的旧 Cookie 立即失效
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as old:
+            old.cookies.set(auth_repo.SESSION_COOKIE, old_token)
+            assert (await old.get("/api/auth/me")).status_code == 401
+
+        # 旧密码不能登录，新密码可以
+        old_login = await http.post(
+            "/api/auth/login",
+            json={"phone": "13300133000", "password": "Register-pass-123!"},
+        )
+        assert old_login.status_code == 401
+        new_login = await http.post(
+            "/api/auth/login",
+            json={"phone": "13300133000", "password": "Better-pass-456#"},
+        )
+        assert new_login.status_code == 200, new_login.text
 
 
 @pytest.mark.asyncio

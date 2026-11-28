@@ -1,4 +1,4 @@
-import { Activity, Bot, Database, FlaskConical, GitBranch, History, Plug, Wrench } from "lucide-react";
+import { Activity, Bot, Database, FlaskConical, GitBranch, History, Plug, Sparkles, Wrench } from "lucide-react";
 import { NavLink } from "react-router-dom";
 
 const groups = [
@@ -12,6 +12,7 @@ const groups = [
     { to: "/tools", label: "工具管理", icon: Wrench },
     { to: "/mcp", label: "MCP 服务", icon: Plug },
     { to: "/knowledge", label: "知识库", icon: Database },
+    { to: "/skills", label: "Skill 管理", icon: Sparkles },
   ] },
   { title: "质量", items: [
     { to: "/eval", label: "评测回归", icon: FlaskConical },

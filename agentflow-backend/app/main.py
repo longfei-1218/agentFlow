@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, agents, artifacts, chat, flows, knowledge, mcp, nodes, resources, runs, settings as settings_api, tools, versions
+from app.api import auth, agents, artifacts, chat, flows, knowledge, library, mcp, nodes, resources, runs, settings as settings_api, tools, versions
 from app.api.deps import current_user
 from app.config import settings
 from app.database import db, init_db
@@ -44,6 +44,8 @@ app.include_router(auth.router, prefix="/api")
 _PROTECTED = [Depends(current_user)]
 app.include_router(flows.router, prefix="/api", dependencies=_PROTECTED)
 app.include_router(agents.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(library.files_router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(library.skills_router, prefix="/api", dependencies=_PROTECTED)
 app.include_router(runs.router, prefix="/api", dependencies=_PROTECTED)
 app.include_router(nodes.router, prefix="/api", dependencies=_PROTECTED)
 app.include_router(settings_api.router, prefix="/api", dependencies=_PROTECTED)

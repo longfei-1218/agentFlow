@@ -16,6 +16,8 @@ cryptography==50.0.2
 
 # parse_document MCP：简历 / JD 的 PDF 文本抽取（docx 用标准库 zipfile，不需要额外依赖）
 pypdf==5.9.0
+# 旧版 Word 97-2003 .doc 的 OLE 容器读取；文本仍用标准库解析 piece table
+olefile==0.47
 
 # R4：图执行器（条件边 / 有界循环 / checkpointer 中断续跑）
 # 注意：langsmith 会声明需要更高版本 websockets，pip 可能报一条冲突警告；

@@ -15,7 +15,16 @@ from app.models.agent import (
     AgentRunResult,
     parse_resource_tokens,
 )
-from app.services import knowledge_repo, llm, mcp_client, mcp_repo, tool_runner, tool_repo
+from app.services import (
+    agent_file_repo,
+    knowledge_repo,
+    llm,
+    mcp_client,
+    mcp_repo,
+    skill_repo,
+    tool_repo,
+    tool_runner,
+)
 from app.services.agent_service import normalize_variables
 
 EmitFn = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -279,7 +288,7 @@ async def _build_prompt_and_resources(
             force_names.add(matches[0].fc_name)
             prompt = prompt.replace(f"@tool[{token.alias}]", "")
 
-        else:
+        elif token.kind == "mcp":
             matches = [
                 item
                 for item in bound
@@ -294,6 +303,40 @@ async def _build_prompt_and_resources(
                 )
             force_names.add(matches[0].fc_name)
             prompt = prompt.replace(f"@mcp[{token.alias}.{token.tool}]", "")
+
+        elif token.kind == "file":
+            res = resources_by_alias.get(token.alias)
+            if res is None or res.kind != "file":
+                raise AgentRunError(
+                    f"@file[{token.alias}] 没有对应的文件资源",
+                    code="AGENT_PROMPT_RESOURCE_UNKNOWN",
+                )
+            try:
+                file, content = await agent_file_repo.get_file_content(res.id)
+            except agent_file_repo.AgentFileNotFound as exc:
+                raise AgentRunError(str(exc), code="AGENT_RESOURCE_MISSING") from exc
+            header = f"【文件：{file.filename}（{file.text_chars} 字"
+            header += "，已截断" if file.truncated else ""
+            header += "）】"
+            prompt = prompt.replace(
+                f"@file[{token.alias}]", f"{header}\n{content}\n【文件结束】"
+            )
+
+        elif token.kind == "skill":
+            res = resources_by_alias.get(token.alias)
+            if res is None or res.kind != "skill":
+                raise AgentRunError(
+                    f"@skill[{token.alias}] 没有对应的 Skill 资源",
+                    code="AGENT_PROMPT_RESOURCE_UNKNOWN",
+                )
+            try:
+                skill, content = await skill_repo.get_skill_content(res.id)
+            except skill_repo.SkillNotFound as exc:
+                raise AgentRunError(str(exc), code="AGENT_RESOURCE_MISSING") from exc
+            prompt = prompt.replace(
+                f"@skill[{token.alias}]",
+                f"【Skill：{skill.name}】\n{content}\n【Skill 结束】",
+            )
 
     return _render_vars(prompt, variables).strip(), bound, force_names, knowledge_calls
 

@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { ArrowRight, Bot, Lock, Phone } from "lucide-react";
+import { Bot, Lock, Phone } from "lucide-react";
 import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 import { ApiError } from "@/api/client";
+import { PASSWORD_RULE_TEXT, validatePassword } from "@/utils/password";
 
 export function AuthPage({ mode }: { mode: "login" | "register" }) {
   const { user, login, register } = useAuth();
@@ -19,9 +20,16 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError("");
-    if (isRegister && password !== confirm) {
-      setError("两次输入的密码不一致");
-      return;
+    if (isRegister) {
+      const policyError = validatePassword(password);
+      if (policyError) {
+        setError(policyError);
+        return;
+      }
+      if (password !== confirm) {
+        setError("两次输入的密码不一致");
+        return;
+      }
     }
     setBusy(true);
     try {
@@ -94,12 +102,16 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
                   type="password"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
-                  placeholder={isRegister ? "至少 8 位" : "输入密码"}
+                  placeholder={isRegister ? PASSWORD_RULE_TEXT : "输入密码"}
                   autoComplete={isRegister ? "new-password" : "current-password"}
                   minLength={isRegister ? 8 : 1}
+                  maxLength={128}
                   required
                 />
               </div>
+              {isRegister && (
+                <span className="block mt-1 text-[11px] text-ink-3">{PASSWORD_RULE_TEXT}</span>
+              )}
             </label>
 
             {isRegister && (
@@ -128,7 +140,6 @@ export function AuthPage({ mode }: { mode: "login" | "register" }) {
 
             <button className="btn-primary w-full justify-center" type="submit" disabled={busy}>
               {busy ? "请稍候…" : isRegister ? "注册并进入" : "登录"}
-              {!busy && <ArrowRight size={14} />}
             </button>
           </form>
 

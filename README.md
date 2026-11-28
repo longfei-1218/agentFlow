@@ -2,7 +2,7 @@
 
 多用户 Web 端 Agent 编排平台。每个账号拥有自己的 Agent 库、Flow、运行记录、工具 / MCP / 知识库和 LLM Key；Flow v2 只用六类编排节点引用 Agent，运行过程通过 SSE 实时展示 token、工具调用、审批与指标。
 
-当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 90 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent 和两 Agent 串联。
+当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 97 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent 和两 Agent 串联。
 
 ---
 
@@ -24,9 +24,10 @@ docs/
 
 ## 核心口径
 
-- **账号与租户**：手机号 + 密码注册/登录；HttpOnly 会话 Cookie；所有业务表带 `owner_id`，跨账号访问统一 404。Agent / Flow / Run / 会话 / 版本 / 工具 / MCP / 知识库默认私有，不先做分享或公开只读。
+- **账号与租户**：手机号 + 密码注册/登录；密码 8–128 位且必须同时包含字母、数字和符号；HttpOnly 会话 Cookie；登录后可修改密码并吊销其他旧会话；所有业务表带 `owner_id`，跨账号访问统一 404。Agent / Flow / Run / 会话 / 版本 / 工具 / MCP / 知识库默认私有，不先做分享或公开只读。
 - **LLM Key 按用户**：项目级 `LLM_API_KEY` 已移除；每个账号在自己的「模型设置」里配置，Key 加密后存该用户自己的 `settings` 行，未配置时运行会被 409 拦下。
 - **Agent 是账号内可复用资源**：`AgentCreate {name, description, variables, prompt{system,template}, resources, model, output}`。流程节点只存 `agentId`；运行使用「当前保存的版本」，发布只负责生成不可变快照与版本绑定。
+- **Agent 文档与 Skill 资源**：资源类型扩展为 `tool / mcp / knowledge / file / skill`。文档支持 PDF、Word（.docx / .doc）、Markdown、TXT，上传后抽取文本，按 owner 存库；提示词用 `@file[别名]` 注入。Skill 支持单个 SKILL.md 或包含 SKILL.md 的 zip，zip 只读文本、不执行脚本；提示词用 `@skill[别名]` 注入。公共 Skill 对所有账号只读可见、可挂载、可运行，只有创建者能编辑或删除。
 - **Agent 可以零变量**：`variables=[]` 合法。新建 Agent 默认零变量；Agent 直聊时用户消息会追加到模板末尾，不会静默丢弃。_这是步骤 5 前取消的限制。_
 - **Flow v2 只有六类节点**：`start / agent / condition / loop / human / end`。`dslVersion=2`；旧 DSL 在 update / publish / validate / run 四个入口返回 `422 FLOW_DSL_LEGACY`。
 
@@ -88,7 +89,7 @@ npm run dev
 | `/versions` | 版本管理：Agent / 流程切换、版本时间线、配置快照、指纹与 commit、按版本回滚 |
 | `/runs` | 运行历史：按 Flow / Agent 目标筛选 |
 | `/runs/:id` | 回放：事件时序、节点耗时、审批卡 |
-| `/tools` `/mcp` `/knowledge` `/eval` | 工具、MCP、知识库、评测页 |
+| `/tools` `/mcp` `/knowledge` `/skills` `/eval` | 工具、MCP、知识库、Skill 管理、评测页 |
 
 模型设置：右上角填 Base URL / 默认模型 / API Key，只作用于当前账号；Key 加密后存库并只回脱敏预览，不再读取 `.env` 的 `LLM_API_KEY`。未配置时运行 Agent 流程会返回 409 `LLM_NOT_CONFIGURED`。本地加密密钥默认在 `agentflow-backend/data/.secret.key`（已被 Git 忽略），备份数据库时不要把这个密钥一起对外分发；生产环境可用 `LLM_ENCRYPTION_KEY` 环境变量替代。
 
@@ -99,8 +100,9 @@ npm run dev
 **Auth**
 
 - `POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`
+- `POST /api/auth/change-password`：校验当前密码和新密码策略，成功后吊销所有旧会话并给当前浏览器换发新 Cookie
 - `GET /api/auth/me`
-- 业务 API 未登录统一 `401`；跨账号资源统一 `404`
+- 业务 API 未登录统一 `401`；跨账号私有资源统一 `404`；公共 Skill 越权编辑返回 `403`
 
 **Agent**
 
@@ -111,6 +113,15 @@ npm run dev
 - `POST /api/agents/{id}/publish`（body `{name, note?}`；版本名必填，快照 + 指纹 + commit）
 - `GET /api/agents/{id}/versions`、`GET .../versions/{version}`、`GET .../publish-state`
 - `POST /api/agents/{id}/rollback`：发布指针回退，不产生新版本
+
+**Agent 文件 / Skill**
+
+- `GET/POST /api/files`：上传后返回文件元数据（不返回全文）；`DELETE /api/files/{id}` 仅 owner
+- `GET/POST /api/skills`：列表包含自己的私有 Skill 和所有公共 Skill
+- `GET /api/skills/{id}`：返回 Skill 详情与说明正文；公共 Skill 所有账号可读
+- `PUT /api/skills/{id}`：仅创建者可改名称、描述、正文和公共/私有可见性；其他账号返回 403
+- `DELETE /api/skills/{id}`：仅创建者
+- `GET /api/resources`：overview 额外返回 `files` / `skills`
 
 **Flow**
 
@@ -141,7 +152,7 @@ npm run dev
 ```powershell
 cd agentflow-backend
 .venv\Scripts\python.exe -m pytest
-# 期望 90 passed
+# 期望 97 passed
 
 cd ..\agentflow-frontend
 node node_modules\typescript\bin\tsc --noEmit
@@ -161,10 +172,11 @@ cd agentflow-backend
 
 ## 已知限制
 
-- 当前是手机号 + 密码账号，没有短信验证码、找回密码和登录失败锁定；公网发布前需要补短信服务与限流。
+- 当前是手机号 + 密码账号，没有短信验证码、找回密码和登录失败锁定；登录后可修改密码，但忘记密码仍需后续接入短信服务或人工重置。公网发布前需要补短信服务与限流。
 - 会话 Cookie 的 CSRF 依赖 `SameSite=Lax`；生产 HTTPS 必须设置 `AUTH_COOKIE_SECURE=true`。
 - `inputMap` 只校验路径可解析，不限制只能引用直接上游。
 - Agent 资源逐条添加，MCP 工具靠探测勾选，没有批量导入。
+- 文档上传单文件上限 20 MB，抽取后最多保留 60k 字符；扫描版 PDF 需要先 OCR。公共 Skill 只共享说明文本，不执行 zip 内的脚本。
 - 运行历史不支持按名称搜索。
 - Agent 运行使用当前保存的配置；发布版本只用于快照与质量归因，本期不做版本 diff。
 - 旧 DSL 只读回放，不支持编辑、发布、校验或运行。

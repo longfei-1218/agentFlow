@@ -14,7 +14,14 @@ from app.models.agent import (
     parse_resource_tokens,
 )
 from app.models.flow import ValidationIssue
-from app.services import knowledge_repo, mcp_client, mcp_repo, tool_repo
+from app.services import (
+    agent_file_repo,
+    knowledge_repo,
+    mcp_client,
+    mcp_repo,
+    skill_repo,
+    tool_repo,
+)
 
 VAR_REF_RE = re.compile(r"{{[^{}]*}}")
 VAR_NAME_RE = re.compile(r"{{(\w+)}}")
@@ -75,6 +82,20 @@ async def _check_resource(resource: AgentResource) -> str | None:
             return str(exc)
         return None
 
+    if resource.kind == "file":
+        try:
+            await agent_file_repo.get_file(resource.id)
+        except agent_file_repo.AgentFileNotFound as exc:
+            return str(exc)
+        return None
+
+    if resource.kind == "skill":
+        try:
+            await skill_repo.get_skill(resource.id)
+        except skill_repo.SkillNotFound as exc:
+            return str(exc)
+        return None
+
     try:
         server = await mcp_repo.get_server(resource.id)
     except mcp_repo.MCPServerNotFound as exc:
@@ -110,7 +131,11 @@ async def validate_agent(payload: AgentCreate) -> AgentValidationResult:
 
     aliases: set[str] = set()
     kb_aliases: set[str] = set()
+    file_aliases: set[str] = set()
+    skill_aliases: set[str] = set()
     referenced_kb: set[str] = set()
+    referenced_file: set[str] = set()
+    referenced_skill: set[str] = set()
     for index, res in enumerate(payload.resources):
         prefix = f"resources[{index}]"
         if res.alias in aliases:
@@ -125,6 +150,10 @@ async def validate_agent(payload: AgentCreate) -> AgentValidationResult:
                         f"检索变量 {res.query_var} 不在变量定义里",
                     )
                 )
+        elif res.kind == "file":
+            file_aliases.add(res.alias)
+        elif res.kind == "skill":
+            skill_aliases.add(res.alias)
         problem = await _check_resource(res)
         if problem:
             errors.append(_issue(prefix, problem))
@@ -140,8 +169,26 @@ async def validate_agent(payload: AgentCreate) -> AgentValidationResult:
             if token.alias not in kb_aliases:
                 errors.append(_issue("prompt.template", f"@kb[{token.alias}] 没有对应的知识库资源"))
             referenced_kb.add(token.alias)
+        elif token.kind in ("file", "skill"):
+            expected = token.kind
+            matches = [res for res in payload.resources if res.alias == token.alias]
+            if not matches:
+                errors.append(
+                    _issue("prompt.template", f"@{token.kind}[{token.alias}] 没有对应的资源")
+                )
+            elif matches[0].kind != expected:
+                errors.append(
+                    _issue(
+                        "prompt.template",
+                        f"@{token.kind}[{token.alias}] 指向的资源类型是 {matches[0].kind}",
+                    )
+                )
+            if token.kind == "file":
+                referenced_file.add(token.alias)
+            else:
+                referenced_skill.add(token.alias)
         else:
-            expected = "knowledge" if token.kind == "kb" else token.kind
+            expected = token.kind
             matches = [res for res in payload.resources if res.alias == token.alias]
             if not matches:
                 errors.append(
@@ -169,6 +216,10 @@ async def validate_agent(payload: AgentCreate) -> AgentValidationResult:
 
     for alias in sorted(kb_aliases - referenced_kb):
         warnings.append(f"知识库资源「{alias}」已导入但提示词没有 @，本轮不会检索")
+    for alias in sorted(file_aliases - referenced_file):
+        warnings.append(f"文件资源「{alias}」已挂载但提示词没有 @file，本轮不会读取")
+    for alias in sorted(skill_aliases - referenced_skill):
+        warnings.append(f"Skill「{alias}」已挂载但提示词没有 @skill，本轮不会注入")
 
     if payload.output.schema_ is not None:
         for problem in _schema_shape_errors(payload.output.schema_):

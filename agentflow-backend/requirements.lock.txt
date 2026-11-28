@@ -25,6 +25,7 @@ langsmith==0.8.5
 opentelemetry-api==1.45.2
 orjson==3.13.0
 ormsgpack==1.13.1
+olefile==0.47
 packaging==25.0
 pycparser==3.12
 pydantic==2.14.4

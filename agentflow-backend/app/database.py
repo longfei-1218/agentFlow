@@ -139,6 +139,8 @@ _TENANT_TABLES = (
     "mcp_servers",
     "knowledge_bases",
     "eval_sets",
+    "agent_files",
+    "skills",
 )
 
 

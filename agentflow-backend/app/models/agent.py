@@ -11,7 +11,7 @@ from pydantic import Field, field_validator
 from app.models.flow import CamelModel, ValidationIssue
 
 VariableType = Literal["string", "number", "boolean", "json"]
-ResourceKind = Literal["tool", "mcp", "knowledge"]
+ResourceKind = Literal["tool", "mcp", "knowledge", "file", "skill"]
 
 VARIABLE_KEY_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
@@ -109,18 +109,18 @@ class AgentRunResult(CamelModel):
 class AgentResourceToken(CamelModel):
     """prompt 里解析出的 @ 资源引用。"""
 
-    kind: Literal["kb", "tool", "mcp"]
+    kind: Literal["kb", "tool", "mcp", "file", "skill"]
     alias: str
     tool: str | None = None
 
 
 def parse_resource_tokens(template: str) -> list[AgentResourceToken]:
-    """解析 `@kb[别名]` / `@tool[别名]` / `@mcp[别名.工具]`。
+    """解析 `@kb[别名]` / `@tool[别名]` / `@mcp[别名.工具]` / `@file[别名]` / `@skill[别名]`。
 
     别名是 Agent 内稳定标识，不是资源库名字；资源库改名不会破坏 prompt。
     """
     tokens: list[AgentResourceToken] = []
-    for kind, body in re.findall(r"@(kb|tool|mcp)\[([^\]]+)\]", template or ""):
+    for kind, body in re.findall(r"@(kb|tool|mcp|file|skill)\[([^\]]+)\]", template or ""):
         body = body.strip()
         if not body:
             continue

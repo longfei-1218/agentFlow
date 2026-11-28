@@ -1,6 +1,6 @@
 /** Agent v2：与后端 app/models/agent.py 对齐（API 层 camelCase）。 */
 export type VariableType = "string" | "number" | "boolean" | "json";
-export type ResourceKind = "tool" | "mcp" | "knowledge";
+export type ResourceKind = "tool" | "mcp" | "knowledge" | "file" | "skill";
 
 export interface AgentVariable {
   key: string;
@@ -95,10 +95,12 @@ export function emptyAgentPayload(name = "新 Agent"): AgentPayload {
   };
 }
 
-/** prompt 里的资源引用：@kb[别名] / @tool[别名] / @mcp[别名.工具] */
+/** prompt 里的资源引用：@kb[别名] / @tool[别名] / @mcp[别名.工具] / @file[别名] / @skill[别名] */
 export function resourceToken(resource: AgentResource): string {
   if (resource.kind === "knowledge") return `@kb[${resource.alias}]`;
   if (resource.kind === "tool") return `@tool[${resource.alias}]`;
+  if (resource.kind === "file") return `@file[${resource.alias}]`;
+  if (resource.kind === "skill") return `@skill[${resource.alias}]`;
   const tool = resource.tools[0] ?? "工具名";
   return `@mcp[${resource.alias}.${tool}]`;
 }

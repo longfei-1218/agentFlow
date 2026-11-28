@@ -14,6 +14,11 @@ class LoginRequest(CamelModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class ChangePasswordRequest(CamelModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class AuthUser(CamelModel):
     id: str
     phone: str

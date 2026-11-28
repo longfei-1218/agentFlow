@@ -239,6 +239,40 @@ CREATE TABLE IF NOT EXISTS agents (
 
 CREATE INDEX IF NOT EXISTS idx_agents_owner ON agents(owner_id, updated_at DESC);
 
+-- Agent 文档资源：用户上传的 PDF / Word / Markdown，抽取文本后供 @file[别名] 注入
+CREATE TABLE IF NOT EXISTS agent_files (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    extension TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    text_content TEXT NOT NULL,
+    text_chars INTEGER NOT NULL DEFAULT 0,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_files_owner
+    ON agent_files(owner_id, created_at DESC);
+
+-- Skill 资源：SKILL.md 文本；is_public=1 的 Skill 对其他账号只读可见
+CREATE TABLE IF NOT EXISTS skills (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    is_public INTEGER NOT NULL DEFAULT 1,
+    source_filename TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_skills_owner
+    ON skills(owner_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_skills_public
+    ON skills(is_public, updated_at DESC);
+
 -- R6.0 版本层：只追加、不可变；草稿层被覆盖不影响这里的快照
 CREATE TABLE IF NOT EXISTS agent_versions (
     id TEXT PRIMARY KEY,

@@ -13,6 +13,7 @@ import { KnowledgePage } from "@/pages/KnowledgePage";
 import { McpPage } from "@/pages/McpPage";
 import { RunReplayPage } from "@/pages/RunReplayPage";
 import { RunsPage } from "@/pages/RunsPage";
+import { SkillsPage } from "@/pages/SkillsPage";
 import { ToolsPage } from "@/pages/ToolsPage";
 import { VersionsPage } from "@/pages/VersionsPage";
 
@@ -51,6 +52,7 @@ export default function App() {
             <Route path="/tools" element={<ToolsPage />} />
             <Route path="/mcp" element={<McpPage />} />
             <Route path="/knowledge" element={<KnowledgePage />} />
+            <Route path="/skills" element={<SkillsPage />} />
             <Route path="/eval" element={<EvalPage />} />
             <Route path="*" element={<Navigate to="/flows" replace />} />
           </Route>
