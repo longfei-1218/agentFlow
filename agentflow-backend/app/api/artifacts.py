@@ -1,8 +1,8 @@
-"""产物下载（render_interview_repo 生成的 HTML）。
+"""产物下载（内置工具生成的 HTML / DOCX / Markdown / PDF）。
 
-只暴露 `ARTIFACT_DIR` 下的一层 `.html` 文件：
+只暴露 `ARTIFACT_DIR/users/<owner>` 下的一层文件：
 - 文件名必须是纯文件名，不允许 `..` 或子目录，避免路径穿越；
-- 下载时用 inline，浏览器可以直接预览，也可以另存为 PDF。
+- HTML/Markdown 用 inline，DOCX/PDF 用 attachment，浏览器直接下载。
 """
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +16,18 @@ from app.services.tenancy import require_owner
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 
+ALLOWED_TYPES = {
+    ".html": ("text/html; charset=utf-8", "inline", "HTML"),
+    ".md": ("text/markdown; charset=utf-8", "inline", "Markdown"),
+    ".txt": ("text/plain; charset=utf-8", "inline", "文本"),
+    ".pdf": ("application/pdf", "attachment", "PDF"),
+    ".docx": (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "attachment",
+        "Word",
+    ),
+}
+
 
 def _root() -> Path:
     owner = require_owner()
@@ -26,9 +38,10 @@ def _root() -> Path:
     )
 
 
-def _safe_file(filename: str) -> Path:
+def _safe_file(filename: str) -> tuple[Path, str, str]:
     name = Path(filename).name
-    if name != filename or not name.lower().endswith(".html"):
+    suffix = Path(name).suffix.lower()
+    if name != filename or suffix not in ALLOWED_TYPES:
         raise HTTPException(status_code=404, detail=f"产物不存在: {filename}")
     root = _root()
     target = (root / name).resolve()
@@ -38,7 +51,8 @@ def _safe_file(filename: str) -> Path:
         raise HTTPException(status_code=404, detail=f"产物不存在: {filename}") from exc
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"产物不存在: {filename}")
-    return target
+    media_type, disposition, _ = ALLOWED_TYPES[suffix]
+    return target, media_type, disposition
 
 
 @router.get("")
@@ -47,7 +61,11 @@ async def list_artifacts():
     if not root.is_dir():
         return []
     files = sorted(
-        (path for path in root.glob("*.html") if path.is_file()),
+        (
+            path
+            for path in root.iterdir()
+            if path.is_file() and path.suffix.lower() in ALLOWED_TYPES
+        ),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
@@ -56,6 +74,7 @@ async def list_artifacts():
             "fileName": path.name,
             "bytes": path.stat().st_size,
             "downloadUrl": f"/api/artifacts/{quote(path.name)}",
+            "format": ALLOWED_TYPES[path.suffix.lower()][2],
             "createdAt": datetime.fromtimestamp(
                 path.stat().st_mtime, tz=timezone.utc
             ).isoformat(),
@@ -66,10 +85,10 @@ async def list_artifacts():
 
 @router.get("/{filename}")
 async def download_artifact(filename: str):
-    target = _safe_file(filename)
+    target, media_type, disposition = _safe_file(filename)
     return FileResponse(
         target,
-        media_type="text/html; charset=utf-8",
+        media_type=media_type,
         filename=target.name,
-        content_disposition_type="inline",
+        content_disposition_type=disposition,
     )

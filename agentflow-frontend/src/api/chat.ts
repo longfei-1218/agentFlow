@@ -19,6 +19,13 @@ export interface Conversation {
   updatedAt: string;
 }
 
+export interface ChatArtifact {
+  fileName: string;
+  downloadUrl: string;
+  bytes?: number;
+  format?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
@@ -29,6 +36,7 @@ export interface ChatMessage {
   error?: string | null;
   tokens: number;
   cost: number;
+  artifacts?: ChatArtifact[];
 }
 
 export interface ConversationDetail extends Conversation {

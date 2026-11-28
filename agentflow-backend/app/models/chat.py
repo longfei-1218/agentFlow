@@ -37,6 +37,7 @@ class ChatMessage(CamelModel):
     error: str | None = None
     tokens: int = 0
     cost: float = 0.0
+    artifacts: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ConversationDetail(Conversation):

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchEventSource } from "@microsoft/fetch-event-source";
-import { ArrowLeft, Bot, MessagesSquare, Plus, Send, Settings2, Trash2 } from "lucide-react";
+import { ArrowLeft, Bot, Download, MessagesSquare, Plus, Send, Settings2, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { agentsApi } from "@/api/agents";
 import { ApiError } from "@/api/client";
@@ -23,6 +23,14 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 const ACTIVE_STATUSES = new Set(["pending", "running"]);
+
+function formatBytes(bytes?: number): string {
+  const value = Number(bytes || 0);
+  if (!value) return "";
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
 
 function lastPendingAssistant(messages: ChatMessage[]): ChatMessage | undefined {
   return [...messages]
@@ -555,6 +563,32 @@ export function AgentChatPanel({
                       )}
                       {ACTIVE_STATUSES.has(message.status ?? "") && (
                         <span className="inline-block w-[2px] h-[13px] bg-primary ml-0.5 align-middle animate-pulse" />
+                      )}
+                      {!!message.artifacts?.length && (
+                        <div className="mt-2 space-y-1.5">
+                          {message.artifacts.map((artifact) => (
+                            <a
+                              key={artifact.downloadUrl}
+                              href={artifact.downloadUrl}
+                              download={artifact.fileName}
+                              className="flex items-center gap-2 rounded-sm border border-line bg-slate-50 px-2.5 py-2 hover:border-primary/40 hover:bg-primary-soft/40"
+                            >
+                              <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-sm bg-primary/10 text-primary">
+                                <Download size={14} />
+                              </span>
+                              <span className="min-w-0 flex-1 whitespace-normal">
+                                <span className="block truncate text-[12px] font-medium text-ink">
+                                  {artifact.fileName}
+                                </span>
+                                <span className="block text-[10px] text-ink-3">
+                                  {[artifact.format?.toUpperCase(), formatBytes(artifact.bytes)]
+                                    .filter(Boolean)
+                                    .join(" · ") || "点击下载"}
+                                </span>
+                              </span>
+                            </a>
+                          ))}
+                        </div>
                       )}
                     </div>
                     <div className="flex items-center gap-2 mt-1 px-1 text-[10px] text-ink-3">

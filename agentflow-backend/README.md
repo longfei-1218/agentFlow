@@ -34,7 +34,9 @@ FastAPI + aiosqlite + sse-starlette + httpx + LangGraph。运行环境 Python 3.
 - **工具环境变量**：`ToolDef.env` + URL / Headers / Body 里的 `${VAR}`，运行时合并进程环境、`.env` 与资源 `env`；缺失报 `TOOL_ENV_MISSING`。
 - **MCP 环境变量**：`MCPServerDef.env` 以及 command / args / cwd 里的 `${VAR}`，启动子进程前展开；缺失报 `MCP_ENV_MISSING`。
 - **内置工具**：核心 `echo / now / calc` + 资源包 Catalog 扫描 `resources/builtin_tools/*`。`render_interview_repo` 在 `resources/builtin_tools/render_interview_repo/tool.py`，用固定模板把结构化面试结果渲染成 HTML，写入 `ARTIFACT_DIR`（默认 `./data/artifacts`），返回 `path` + `downloadUrl`。
-- **产物下载**：`GET /api/artifacts`、`GET /api/artifacts/{fileName}`。
+- **公开仓库读取**：`read_public_repo` 走 GitHub REST API 读公开仓库，支持 `owner/repo` 或 GitHub URL、默认分支、目录/递归树/文本文件；不 clone、不执行仓库代码，限制在 `api.github.com`，单文件最多 8 MB / 60k 字符。
+- **简历文件产物**：`write_resume_docx` 把完整 Markdown 简历写成 `.docx`，落到当前用户的 `ARTIFACT_DIR/users/<owner>`，返回 `fileName` + `downloadUrl`；Agent 运行会把工具返回的产物收集进 `AgentRunResult.artifacts`，聊天接口随 assistant 消息返回，前端渲染下载卡片。
+- **产物下载**：`GET /api/artifacts`、`GET /api/artifacts/{fileName}`，支持 HTML / Markdown / TXT / PDF / DOCX。
 - **parse_document MCP**：`resources/mcp/parse_document/server.py`，支持 txt/md/csv/json/html/docx/pdf；根目录由 `AGENTFLOW_DOC_ROOTS` 控制，PDF 依赖 `pypdf`。
 - **资源导入**：`GET /api/resources`、`POST /api/resources/import`，支持本地 MCP zip、远程 HTTP MCP、HTTP 工具；外部只允许 MCP + HTTP 工具，不允许上传内置 Python 工具。运行时资源落 `data/resources/users/<owner>/`。
 - 新增工具 / MCP 的完整步骤见 `docs/tool-mcp-extension-guide.md`，资源包与导入架构见 `docs/resource-package-architecture.md`。

@@ -5,6 +5,7 @@
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import orjson
@@ -462,12 +463,45 @@ async def _stream_round(
     )
 
 
+def _collect_artifacts(value: Any, found: list[dict[str, Any]]) -> None:
+    """从工具返回值里收集可下载产物，兼容 dict/JSON 字符串/嵌套列表。"""
+    if isinstance(value, str):
+        text = value.strip()
+        if "downloadUrl" not in text and "download_url" not in text:
+            return
+        if text.startswith("{") or text.startswith("["):
+            try:
+                value = orjson.loads(text)
+            except orjson.JSONDecodeError:
+                return
+        else:
+            return
+    if isinstance(value, dict):
+        url = str(value.get("downloadUrl") or value.get("download_url") or "").strip()
+        name = str(value.get("fileName") or value.get("filename") or "").strip()
+        if url.startswith("/api/artifacts/") and name:
+            item = {
+                "fileName": name,
+                "downloadUrl": url,
+                "bytes": int(value.get("bytes") or 0),
+                "format": str(value.get("format") or Path(name).suffix.lstrip(".") or "file"),
+            }
+            if not any(existing.get("downloadUrl") == url for existing in found):
+                found.append(item)
+        for item in value.values():
+            _collect_artifacts(item, found)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_artifacts(item, found)
+
+
 async def _execute_call(
     call: dict,
     bound: list[BoundTool],
     *,
     emit: EmitFn | None,
     trace: list[dict],
+    artifacts: list[dict[str, Any]] | None = None,
 ) -> dict:
     name = str(call.get("name") or "")
     match = next((item for item in bound if item.fc_name == name), None)
@@ -505,6 +539,8 @@ async def _execute_call(
                 if isinstance(invocation.result, str)
                 else orjson.dumps(invocation.result).decode()
             )
+            if artifacts is not None:
+                _collect_artifacts(invocation.result, artifacts)
             result_payload = {
                 "tool": match.display_name,
                 "ok": True,
@@ -638,6 +674,7 @@ async def run_agent(
 
     tools = [item.schema() for item in bound] if bound else None
     trace: list[dict] = []
+    artifacts: list[dict[str, Any]] = []
     called: set[str] = set()
     forced_retry = 0
     rounds = 0
@@ -728,7 +765,11 @@ async def run_agent(
         )
         for call in result.tool_calls:
             called.add(str(call.get("name") or ""))
-            messages.append(await _execute_call(call, bound, emit=emit, trace=trace))
+            messages.append(
+                await _execute_call(
+                    call, bound, emit=emit, trace=trace, artifacts=artifacts
+                )
+            )
 
     if agent.output.schema_ is not None:
         try:
@@ -788,4 +829,5 @@ async def run_agent(
         model=model,
         tool_calls=trace,
         knowledge_calls=knowledge_calls,
+        artifacts=artifacts,
     )

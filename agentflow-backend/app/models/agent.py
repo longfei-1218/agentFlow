@@ -104,6 +104,8 @@ class AgentRunResult(CamelModel):
     model: str = ""
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     knowledge_calls: list[dict[str, Any]] = Field(default_factory=list)
+    # 本轮工具生成的可下载产物（downloadUrl 指向 /api/artifacts/...）
+    artifacts: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AgentResourceToken(CamelModel):

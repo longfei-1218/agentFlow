@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "kind": "builtin_tool",
+  "id": "read_public_repo",
+  "name": "read_public_repo",
+  "version": "1.0.0",
+  "description": "读取公开 GitHub 仓库：列目录/递归文件树/读取文本文件内容，不需要 clone",
+  "aliases": ["read_github_repo"],
+  "runtime": {
+    "type": "python",
+    "entrypoint": "tool.py",
+    "callable": "run"
+  },
+  "permissions": {
+    "network": true,
+    "hosts": ["api.github.com"]
+  },
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "repo": {
+        "type": "string",
+        "description": "公开 GitHub 仓库，支持 owner/repo 或 https://github.com/owner/repo"
+      },
+      "path": {
+        "type": "string",
+        "description": "仓库内路径；留空看根目录，目录返回条目，文件返回内容"
+      },
+      "ref": {
+        "type": "string",
+        "description": "分支、tag 或 commit；留空用仓库默认分支"
+      },
+      "recursive": {
+        "type": "boolean",
+        "description": "目录是否递归列出全部子文件，默认 false"
+      },
+      "max_chars": {
+        "type": "integer",
+        "description": "读取文件内容最多返回多少字符，默认 20000，最大 60000"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "目录最多返回多少条，默认 100，最大 500"
+      }
+    },
+    "required": ["repo"]
+  }
+}

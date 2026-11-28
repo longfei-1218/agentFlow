@@ -223,6 +223,11 @@ async def conversation_messages(
     for row in await _turn_rows(conversation_id, owner_id=owner_id):
         status = row["status"] or "pending"
         outputs = orjson.loads(row["outputs_json"]) if row["outputs_json"] else None
+        artifacts: list[dict] = []
+        if isinstance(outputs, dict) and isinstance(outputs.get("_artifacts"), list):
+            artifacts = [
+                item for item in outputs["_artifacts"] if isinstance(item, dict)
+            ]
         content = ""
         error = row["error"]
         if status == "succeeded":
@@ -250,6 +255,7 @@ async def conversation_messages(
                     error=error,
                     tokens=int(row["token_usage"] or 0),
                     cost=float(row["cost"] or 0.0),
+                    artifacts=artifacts,
                 )
             )
     return messages

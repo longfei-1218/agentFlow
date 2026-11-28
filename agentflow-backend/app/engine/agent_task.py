@@ -149,12 +149,18 @@ async def start_agent_run(
             "steps": result.steps,
             "model": result.model,
             "engine": "agent",
+            "artifacts": result.artifacts,
         },
     )
+    stored_outputs = dict(result.outputs)
+    if result.artifacts:
+        # 该键只用于会话回放；不参与 Agent 输出 schema 校验
+        stored_outputs["_artifacts"] = result.artifacts
+
     await update_run(
         run_id,
         status=RunStatus.SUCCEEDED.value,
-        outputs_json=orjson.dumps(result.outputs).decode(),
+        outputs_json=orjson.dumps(stored_outputs).decode(),
         token_usage=result.tokens,
         cost=round(result.cost, 6),
         finished_at=utc_now(),

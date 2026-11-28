@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "kind": "builtin_tool",
+  "id": "write_resume_docx",
+  "name": "write_resume_docx",
+  "version": "1.0.0",
+  "description": "把修改后的简历正文写成可下载的 Word(.docx) 文件，落到当前用户的产物目录",
+  "aliases": ["save_resume_docx", "write_resume_file"],
+  "runtime": {
+    "type": "python",
+    "entrypoint": "tool.py",
+    "callable": "run"
+  },
+  "permissions": {
+    "fsWrite": ["${ARTIFACT_DIR}"],
+    "network": false
+  },
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "content": {
+        "type": "string",
+        "description": "完整简历正文（Markdown 风格）：# 姓名/标题，## 章节，- 要点。必须包含所有真实经历，不要用省略号省略"
+      },
+      "filename": {
+        "type": "string",
+        "description": "文件名前缀，如「周龙飞_前端开发_简历」；不需要写 .docx"
+      }
+    },
+    "required": ["content"]
+  }
+}
