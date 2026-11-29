@@ -139,6 +139,7 @@ _TENANT_TABLES = (
     "mcp_servers",
     "knowledge_bases",
     "eval_sets",
+    "eval_results",
     "agent_files",
     "skills",
 )
@@ -360,9 +361,7 @@ async def _migrate(conn: aiosqlite.Connection) -> None:
     # 安全迁移：仓库内绝对路径 -> 可移植占位符
     await _portable_mcp_definitions(conn)
 
-    # eval_results / eval_trials 零数据、零读写；R6 按实际指标重建
-    await conn.execute("DROP TABLE IF EXISTS eval_trials")
-    await conn.execute("DROP TABLE IF EXISTS eval_results")
+    # eval_results 由 R6 质量体系使用，不再在启动时重建
 
 
 async def init_db() -> None:

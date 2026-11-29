@@ -83,6 +83,7 @@ async def build_flow_run_manifest(flow: Flow) -> dict[str, Any]:
             )
             continue
         current_hash = version_repo.agent_config_hash(agent)
+        agent_llm = await version_repo.llm_meta(agent)
         agents.append(agent)
         agent_refs.append(
             {
@@ -93,6 +94,8 @@ async def build_flow_run_manifest(flow: Flow) -> dict[str, Any]:
                 "publishedHash": agent.published_hash,
                 "currentHash": current_hash,
                 "mode": _mode(current_hash, agent.published_hash),
+                "llm": agent_llm,
+                "execution": version_repo.execution_meta(agent),
             }
         )
 
@@ -112,6 +115,7 @@ async def build_flow_run_manifest(flow: Flow) -> dict[str, Any]:
         "configHash": config_hash,
         "publishedHash": published_hash,
         "code": git_meta(),
+        "execution": {"maxSteps": 25},
         "agentRefs": agent_refs,
         "resources": resources,
     }
@@ -132,5 +136,6 @@ async def build_agent_run_manifest(agent: Agent) -> dict[str, Any]:
         "publishedHash": agent.published_hash,
         "code": git_meta(),
         "llm": llm,
+        "execution": version_repo.execution_meta(agent),
         "resources": resources,
     }

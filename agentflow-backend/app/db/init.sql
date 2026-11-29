@@ -192,7 +192,33 @@ CREATE TABLE IF NOT EXISTS eval_sets (
 
 CREATE INDEX IF NOT EXISTS idx_eval_owner ON eval_sets(owner_id, created_at);
 
--- R6 质量体系落地时再按实际指标重建 eval_results / eval_trials
+-- R6 质量体系：单次 run 的评测快照；允许重复评测，查询取最新
+CREATE TABLE IF NOT EXISTS eval_results (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    target_version INTEGER NOT NULL DEFAULT 0,
+    version_mode TEXT NOT NULL DEFAULT 'published',
+    config_hash TEXT NOT NULL DEFAULT '',
+    code_commit TEXT,
+    rubric_version TEXT NOT NULL DEFAULT 'v1.0',
+    overall_score REAL NOT NULL DEFAULT 0,
+    grade TEXT NOT NULL DEFAULT 'F',
+    passed INTEGER NOT NULL DEFAULT 0,
+    hard_failures_json TEXT NOT NULL DEFAULT '[]',
+    metrics_json TEXT NOT NULL DEFAULT '[]',
+    groups_json TEXT NOT NULL DEFAULT '{}',
+    attribution_json TEXT NOT NULL DEFAULT '{}',
+    trace_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_eval_results_run
+    ON eval_results(owner_id, run_id);
+CREATE INDEX IF NOT EXISTS idx_eval_results_target
+    ON eval_results(owner_id, target_type, target_id, created_at DESC);
 
 -- R5.1 对话模式：一个会话绑定一个流程；助手回复不单独落表，按 run_id 从 runs 还原
 CREATE TABLE IF NOT EXISTS conversations (

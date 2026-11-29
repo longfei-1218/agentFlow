@@ -15,7 +15,7 @@ from app.database import db
 from app.models.agent import Agent, AgentCreate
 from app.models.flow import Flow
 from app.models.version import PublishState, ResourceVersionState, VersionDetail
-from app.services import knowledge_repo, mcp_repo, tool_repo
+from app.services import agent_file_repo, knowledge_repo, mcp_repo, skill_repo, tool_repo
 from app.services.code_meta import git_meta
 from app.services.event_bus import utc_now
 from app.services.tenancy import require_owner
@@ -92,6 +92,8 @@ async def resource_entries(agents: list[AgentCreate]) -> dict[str, list[dict[str
     tools: dict[str, dict[str, Any]] = {}
     servers: dict[str, dict[str, Any]] = {}
     kbs: dict[str, dict[str, Any]] = {}
+    files: dict[str, dict[str, Any]] = {}
+    skills: dict[str, dict[str, Any]] = {}
 
     for agent in agents:
         for resource in agent.resources:
@@ -151,11 +153,45 @@ async def resource_entries(agents: list[AgentCreate]) -> dict[str, list[dict[str
                     "docCount": kb.doc_count,
                     "chunkCount": kb.chunk_count,
                 }
+            elif resource.kind == "file" and resource.id not in files:
+                try:
+                    file, content = await agent_file_repo.get_file_content(resource.id)
+                except agent_file_repo.AgentFileNotFound:
+                    files[resource.id] = {"id": resource.id, "alias": resource.alias, "missing": True}
+                    continue
+                files[resource.id] = {
+                    "id": file.id,
+                    "name": file.filename,
+                    "alias": resource.alias,
+                    "fingerprint": hashlib.sha1(content.encode("utf-8")).hexdigest(),
+                    "textChars": file.text_chars,
+                    "sizeBytes": file.size_bytes,
+                    "truncated": file.truncated,
+                }
+            elif resource.kind == "skill" and resource.id not in skills:
+                try:
+                    skill, content, package = await skill_repo.get_skill_package(resource.id)
+                except skill_repo.SkillNotFound:
+                    skills[resource.id] = {"id": resource.id, "alias": resource.alias, "missing": True}
+                    continue
+                skills[resource.id] = {
+                    "id": skill.id,
+                    "name": skill.name,
+                    "alias": resource.alias,
+                    "fingerprint": hashlib.sha1(
+                        orjson.dumps({"content": content, "files": package}, option=orjson.OPT_SORT_KEYS)
+                    ).hexdigest(),
+                    "contentChars": skill.content_chars,
+                    "fileCount": skill.file_count,
+                    "isPublic": skill.is_public,
+                }
 
     return {
         "tools": sorted(tools.values(), key=lambda item: item["id"]),
         "mcp": sorted(servers.values(), key=lambda item: item["id"]),
         "knowledge": sorted(kbs.values(), key=lambda item: item["id"]),
+        "files": sorted(files.values(), key=lambda item: item["id"]),
+        "skills": sorted(skills.values(), key=lambda item: item["id"]),
     }
 
 
@@ -170,6 +206,22 @@ async def llm_meta(agent: Agent | AgentCreate | None) -> dict[str, Any]:
     return {
         "model": model,
         "temperature": agent.model.temperature if agent else None,
+        "maxTokens": agent.model.max_tokens if agent else None,
+        "maxToolRounds": agent.model.max_tool_rounds if agent else None,
+        "planEnabled": agent.model.plan_enabled if agent else None,
+        "verifyEnabled": agent.model.verify_enabled if agent else None,
+    }
+
+
+def execution_meta(agent: Agent | AgentCreate | None) -> dict[str, Any]:
+    if agent is None:
+        return {}
+    return {
+        "planEnabled": agent.model.plan_enabled,
+        "verifyEnabled": agent.model.verify_enabled,
+        "maxToolRounds": agent.model.max_tool_rounds,
+        "maxTokens": agent.model.max_tokens,
+        "temperature": agent.model.temperature,
     }
 
 
@@ -207,6 +259,7 @@ async def build_manifest(
         "bundleHash": bundle_hash,
         "code": code,
         "llm": llm,
+        "execution": execution_meta(agents[0] if kind == "agent" and agents else None),
         "agentRefs": agent_refs or [],
         "resources": resources,
     }

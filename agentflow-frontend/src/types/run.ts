@@ -5,6 +5,7 @@ export type EventType =
   | "run_started" | "node_started" | "node_completed"
   | "token" | "tool_call" | "tool_result"
   | "knowledge_retrieved"
+  | "plan" | "plan_retry" | "verification"
   | "human_required" | "run_completed" | "run_failed";
 
 export interface RunEvent {

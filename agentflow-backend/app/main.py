@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, agents, artifacts, chat, flows, knowledge, library, mcp, nodes, resources, runs, settings as settings_api, tools, versions
+from app.api import auth, agents, artifacts, chat, eval as eval_api, flows, knowledge, library, mcp, nodes, resources, runs, settings as settings_api, tools, versions
 from app.api.deps import current_user
 from app.config import settings
 from app.database import db, init_db
@@ -56,6 +56,7 @@ app.include_router(chat.router, prefix="/api", dependencies=_PROTECTED)
 app.include_router(artifacts.router, prefix="/api", dependencies=_PROTECTED)
 app.include_router(resources.router, prefix="/api", dependencies=_PROTECTED)
 app.include_router(versions.router, prefix="/api", dependencies=_PROTECTED)
+app.include_router(eval_api.router, prefix="/api", dependencies=_PROTECTED)
 
 
 @app.exception_handler(HTTPException)

@@ -38,6 +38,7 @@ docs/
   - **回滚口径**：把发布指针指回历史版本 + 该版本快照写回草稿，不新增版本、不删除历史、不改任何 Agent 版本号；后续发布按 `MAX(version)+1` 继续。
   - **升级兼容**：后端启动时对存量 Agent / v2 Flow 登记一次基线 v1（`note=基线导入`），只跑一次。
   - **暂不做**：版本 diff（本期先提供每个版本的完整配置快照）。
+- **R6 质量评价**：单次 run 先算结果 / 轨迹 / 资源 / 系统四组共 14 个确定性指标（总权重 100），再按证据归因到 `flow / agent / resource / runtime / model`；硬失败直接判 F。每次评测把压缩后的结构化 trace（节点、工具、资源指纹、产物、plan、verification、timeline）和版本清单写入 `eval_results`，版本对比按 `targetVersion + versionMode + configHash` 分组。入口 `/eval`，设计口径与限制见 `docs/quality-evaluation-design.md`。
 - **Agent 节点显式映射**：`{agentId, inputMap}`；`inputMap` 支持 `{{start.x}}`、`{{<nodeId>.output.field}}`、`{{<nodeId>.text}}`、`{{nodes.<nodeId>.output.field}}`。必填变量未映射会在运行前被 `FLOW_INVALID` 拦截并定位到节点。
 - **对话历史按作用域隔离**：`agentId + flowId + nodeId`；Agent 库直聊只有 `agentId`。每轮创建一条 `targetType=agent` 的 run。
 - **Run 统一目标**：`runs.targetType=flow|agent` + `targetId`；运行历史、回放、统计都按目标展示。
@@ -146,6 +147,14 @@ npm run dev
 - `GET /api/runs?target_type=&target_id=&flow_id=&agent_id=`
 - `GET /api/runs/{id}`、`GET /api/runs/{id}/stats`、`GET /api/runs/{id}/events`
 - `POST /api/runs/{id}/cancel`、`POST /api/runs/{id}/resume`
+
+**Eval**
+
+- `GET /api/eval/rubric`：指标定义、权重、门禁、评级带与归因维度
+- `POST /api/eval/runs/{run_id}`：评测单次 run，body `{persist: true}`；未结束的 run 返回 409
+- `GET /api/eval/runs/{run_id}`、`GET /api/eval/runs/{run_id}/trace`
+- `GET /api/eval/results?target_type=&target_id=&grade=&limit=`
+- `GET /api/eval/summary`、`GET /api/eval/versions/{target_type}/{target_id}`
 
 ---
 
