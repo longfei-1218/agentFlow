@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "kind": "builtin_tool",
+  "id": "search_interview_experiences",
+  "name": "search_interview_experiences",
+  "version": "1.0.0",
+  "description": "检索目标岗位/公司的公开面经线索：牛客站内讨论帖 + 小红书公开笔记摘要，返回标题、链接、摘要与可核验来源",
+  "aliases": ["search_job_interviews", "search_mianjing"],
+  "runtime": {
+    "type": "python",
+    "entrypoint": "tool.py",
+    "callable": "run"
+  },
+  "permissions": {
+    "network": true,
+    "hosts": ["www.nowcoder.com", "www.so.com"]
+  },
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "role": {
+        "type": "string",
+        "description": "目标岗位或技术方向，如「前端开发」「Agent 应用开发」「Java 后端」"
+      },
+      "company": {
+        "type": "string",
+        "description": "目标公司，可留空；填写后会一起进入搜索词，如「字节跳动」「小红书」"
+      },
+      "technologies": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "岗位相关的技术关键词，如 React、TypeScript、LangGraph、RAG；最多 6 个"
+      },
+      "platforms": {
+        "type": "array",
+        "items": {"type": "string", "enum": ["nowcoder", "xiaohongshu"]},
+        "description": "检索平台，默认牛客 + 小红书"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "每个平台最多返回几条，默认 6，范围 2-10"
+      }
+    },
+    "required": ["role"]
+  }
+}

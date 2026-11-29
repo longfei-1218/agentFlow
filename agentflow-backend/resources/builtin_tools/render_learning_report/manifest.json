@@ -1,0 +1,185 @@
+{
+  "schemaVersion": 1,
+  "kind": "builtin_tool",
+  "id": "render_learning_report",
+  "name": "render_learning_report",
+  "version": "1.0.0",
+  "description": "把项目学习诊断渲染成响应式 HTML 报告：目标岗位、成熟度、面经证据、项目亮点与缺口、知识补齐清单、学习路径和追问演练",
+  "aliases": ["write_learning_report_html", "render_project_learning_report"],
+  "runtime": {
+    "type": "python",
+    "entrypoint": "tool.py",
+    "callable": "run"
+  },
+  "permissions": {
+    "fsWrite": ["${ARTIFACT_DIR}"],
+    "network": false
+  },
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "title": {"type": "string", "description": "报告标题；不传则用「项目 · 岗位 学习诊断」"},
+      "summary": {"type": "string", "description": "一句话结论，说明项目与目标岗位的匹配判断"},
+      "matchScore": {"type": "number", "description": "项目与目标岗位匹配度 0-100，可选"},
+      "target": {
+        "type": "object",
+        "description": "目标画像",
+        "properties": {
+          "technology": {"type": "string", "description": "目标技术，如 React / Agent / RAG"},
+          "role": {"type": "string", "description": "目标岗位，如「前端开发」「AI 应用开发」"},
+          "level": {"type": "string", "description": "成熟度等级，如 L2 会用 / L3 精通 / L4 面试达标"},
+          "maturity": {"type": "string", "description": "具体能力目标，用可验证行为描述"},
+          "horizon": {"type": "string", "description": "时间窗口，如「8 周」「面试前 1 个月」"},
+          "summary": {"type": "string", "description": "目标判断摘要"},
+          "interviewFocus": {"type": "array", "items": {"type": "string"}, "description": "从面经归纳的考察焦点"}
+        }
+      },
+      "project": {
+        "type": "object",
+        "description": "项目载体与真实证据",
+        "properties": {
+          "name": {"type": "string"},
+          "source": {"type": "string", "description": "本地路径、GitHub 地址或文档来源"},
+          "sourceType": {"type": "string", "description": "local / github / doc / description"},
+          "summary": {"type": "string", "description": "项目做什么、解决什么问题"},
+          "stack": {"type": "array", "items": {"type": "string"}, "description": "真实技术栈"},
+          "scale": {"type": "string", "description": "代码量、模块数、用户量等真实规模"},
+          "myRole": {"type": "string", "description": "用户在项目中的真实角色"},
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"label": {"type": "string"}, "url": {"type": "string"}},
+              "required": ["label", "url"]
+            }
+          }
+        }
+      },
+      "interviewEvidence": {
+        "type": "array",
+        "description": "面经证据；每项必须来自检索结果，保留原始链接",
+        "items": {
+          "type": "object",
+          "properties": {
+            "platform": {"type": "string"},
+            "platformLabel": {"type": "string"},
+            "title": {"type": "string"},
+            "url": {"type": "string"},
+            "snippet": {"type": "string", "description": "搜索摘要，不要扩写成原文"},
+            "takeaway": {"type": "string", "description": "这条面经对项目诊断的含义"},
+            "questions": {"type": "array", "items": {"type": "string"}},
+            "focusTags": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["title", "url"]
+        }
+      },
+      "strengths": {
+        "type": "array",
+        "description": "项目亮点，必须同时有项目证据和面试价值",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {"type": "string"},
+            "projectEvidence": {"type": "string"},
+            "interviewSignal": {"type": "string"},
+            "talkingPoint": {"type": "string", "description": "面试中如何讲，含具体路径、指标或取舍"}
+          },
+          "required": ["title", "projectEvidence"]
+        }
+      },
+      "gaps": {
+        "type": "array",
+        "description": "项目缺失项与岗位差距",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {"type": "string"},
+            "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+            "current": {"type": "string"},
+            "target": {"type": "string"},
+            "impact": {"type": "string", "description": "为什么会被面试官追问"},
+            "relatedQuestion": {"type": "string"},
+            "actions": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["title", "current", "target"]
+        }
+      },
+      "knowledge": {
+        "type": "array",
+        "description": "需要补充掌握的知识，按面试权重排序",
+        "items": {
+          "type": "object",
+          "properties": {
+            "module": {"type": "string"},
+            "priority": {"type": "string", "description": "P0/P1/P2"},
+            "why": {"type": "string"},
+            "mustMaster": {"type": "array", "items": {"type": "string"}},
+            "practice": {"type": "string", "description": "最小可验证练习"},
+            "hours": {"type": "number"},
+            "resources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": {"type": "string"},
+                  "url": {"type": "string"},
+                  "type": {"type": "string"}
+                },
+                "required": ["title", "url"]
+              }
+            }
+          },
+          "required": ["module", "priority", "mustMaster"]
+        }
+      },
+      "learningPath": {
+        "type": "array",
+        "description": "阶段化学习路径",
+        "items": {
+          "type": "object",
+          "properties": {
+            "phase": {"type": "string"},
+            "weeks": {"type": "string"},
+            "goal": {"type": "string"},
+            "tasks": {"type": "array", "items": {"type": "string"}},
+            "output": {"type": "string"}
+          },
+          "required": ["phase", "goal", "tasks"]
+        }
+      },
+      "interviewDrill": {
+        "type": "array",
+        "description": "基于面经和项目的追问演练",
+        "items": {
+          "type": "object",
+          "properties": {
+            "question": {"type": "string"},
+            "whyAsked": {"type": "string"},
+            "answerFramework": {"type": "string"},
+            "projectAnchor": {"type": "string"}
+          },
+          "required": ["question", "answerFramework"]
+        }
+      },
+      "metadata": {
+        "type": "object",
+        "properties": {
+          "generatedAt": {"type": "string"},
+          "confidence": {"type": "string", "description": "高/中/低并说明原因"},
+          "limitations": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "sources": {
+        "type": "array",
+        "description": "可核验来源；不传时自动从 interviewEvidence 提取",
+        "items": {
+          "type": "object",
+          "properties": {"label": {"type": "string"}, "url": {"type": "string"}},
+          "required": ["label", "url"]
+        }
+      },
+      "output_name": {"type": "string", "description": "文件名前缀，只保留字母数字下划线"}
+    },
+    "required": ["target", "project", "gaps", "knowledge"]
+  }
+}

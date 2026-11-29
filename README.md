@@ -2,7 +2,7 @@
 
 多用户 Web 端 Agent 编排平台。每个账号拥有自己的 Agent 库、Flow、运行记录、工具 / MCP / 知识库和 LLM Key；Flow v2 只用六类编排节点引用 Agent，运行过程通过 SSE 实时展示 token、工具调用、审批与指标。
 
-当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 115 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent、两 Agent 串联，以及 plan/verify 工程化执行与无 `history` 变量的多轮记忆。
+当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 131 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent、两 Agent 串联，以及 plan/verify 工程化执行与无 `history` 变量的多轮记忆；项目学习 Agent 已用真实 run 端到端产出 HTML 诊断报告。
 
 ---
 
@@ -39,6 +39,7 @@ docs/
   - **升级兼容**：后端启动时对存量 Agent / v2 Flow 登记一次基线 v1（`note=基线导入`），只跑一次。
   - **暂不做**：版本 diff（本期先提供每个版本的完整配置快照）。
 - **R6 质量评价**：单次 run 先算结果 / 轨迹 / 资源 / 系统四组共 14 个确定性指标（总权重 100），再按证据归因到 `flow / agent / resource / runtime / model`；硬失败直接判 F。每次评测把压缩后的结构化 trace（节点、工具、资源指纹、产物、plan、verification、timeline）和版本清单写入 `eval_results`，版本对比按 `targetVersion + versionMode + configHash` 分组。入口 `/eval`，设计口径与限制见 `docs/quality-evaluation-design.md`。
+- **项目学习 Agent**：`scripts/create_project_learning_agent.py` 幂等创建「项目学习 Agent」，挂载 `search_interview_experiences`、`inspect_local_project`、`read_public_repo`、`render_learning_report`。面经工具分别解析牛客站内搜索与 360 搜索里的小红书公开卡片，返回原始 URL 和“搜索摘要”标注；项目工具只读、限制在 `AGENTFLOW_PROJECT_ROOTS` 内并跳过密钥/数据/构建产物；报告工具只收结构化字段，负责 HTML 模板、转义和响应式/打印样式。工具定义在 `resources/builtin_tools/<name>/{manifest.json,tool.py}`，测试见 `tests/test_project_learning.py`。
 - **Agent 节点显式映射**：`{agentId, inputMap}`；`inputMap` 支持 `{{start.x}}`、`{{<nodeId>.output.field}}`、`{{<nodeId>.text}}`、`{{nodes.<nodeId>.output.field}}`。必填变量未映射会在运行前被 `FLOW_INVALID` 拦截并定位到节点。
 - **对话历史按作用域隔离**：`agentId + flowId + nodeId`；Agent 库直聊只有 `agentId`。每轮创建一条 `targetType=agent` 的 run。
 - **Run 统一目标**：`runs.targetType=flow|agent` + `targetId`；运行历史、回放、统计都按目标展示。

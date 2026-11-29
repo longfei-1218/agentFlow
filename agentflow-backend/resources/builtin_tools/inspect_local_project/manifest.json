@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "kind": "builtin_tool",
+  "id": "inspect_local_project",
+  "name": "inspect_local_project",
+  "version": "1.0.0",
+  "description": "只读检查本地代码项目：文件树、技术栈信号、关键源码与配置摘要；不执行代码、不读取密钥和构建产物",
+  "aliases": ["read_local_project", "analyze_local_repo"],
+  "runtime": {
+    "type": "python",
+    "entrypoint": "tool.py",
+    "callable": "run"
+  },
+  "permissions": {
+    "fsRead": ["${AGENTFLOW_PROJECT_ROOTS}"],
+    "network": false
+  },
+  "paramsSchema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "本地项目目录绝对路径；相对路径会按允许的项目根目录解析"
+      },
+      "focus": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "想重点分析的技术或模块关键词，如 React、Agent、RAG、FastAPI；用于筛选关键文件"
+      },
+      "max_files": {
+        "type": "integer",
+        "description": "最多读取多少个关键文件，默认 14，范围 3-24"
+      }
+    },
+    "required": ["path"]
+  }
+}

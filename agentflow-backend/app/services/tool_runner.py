@@ -217,6 +217,25 @@ async def _http_call(tool: ToolDef, args: dict[str, Any]) -> tuple[Any, int | No
     return payload, status
 
 
+def normalize_args(args: dict[str, Any] | None) -> dict[str, Any]:
+    """兼容模型把参数包成 {"arguments": ...} 的常见错误。
+
+    这是模型输出解析层的兜底，不改变任何工具的 Schema：只在外层仅有一个
+    `arguments` 键时拆开，内层若是 JSON 字符串再解析一次。`inner` 非法时保留原值，
+    交给 validate_args 给出可读的缺参/类型错误。
+    """
+    value = dict(args or {})
+    if set(value) != {"arguments"}:
+        return value
+    inner = value.get("arguments")
+    if isinstance(inner, str):
+        try:
+            inner = orjson.loads(inner)
+        except orjson.JSONDecodeError:
+            return value
+    return dict(inner) if isinstance(inner, dict) else value
+
+
 async def invoke(
     tool: ToolDef,
     args: dict[str, Any] | None = None,
@@ -228,7 +247,7 @@ async def invoke(
     skip_idempotency: bool = False,
 ) -> ToolInvocation:
     """执行一次工具调用并落库。失败抛出 ToolError，调用方决定「让 run 失败」还是「回给模型」。"""
-    args = dict(args or {})
+    args = normalize_args(args)
     validate_args(tool.params_schema, args)
 
     if not tool.enabled:
