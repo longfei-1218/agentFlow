@@ -27,6 +27,16 @@ class RunManager:
     def request_cancel(self, run_id: str) -> None:
         self.cancel_token(run_id).set()
 
+    def force_cancel(self, run_id: str) -> None:
+        """协作取消没在宽限期内生效时，直接取消协程。
+
+        模型流阻塞在 await 上时不会检查协作令牌，只能靠 task.cancel 打断。
+        任务取消后由 cancel API 兜底写 cancelled 终态。
+        """
+        task = self._tasks.get(run_id)
+        if task is not None and not task.done():
+            task.cancel()
+
     def is_cancelled(self, run_id: str) -> bool:
         token = self._cancels.get(run_id)
         return token.is_set() if token else False
@@ -58,6 +68,11 @@ class RunManager:
             return True
         except asyncio.TimeoutError:
             return False
+        except asyncio.CancelledError:
+            # force_cancel 取消的是被等待的 run task；请求自己的取消必须继续抛出。
+            if task.cancelled():
+                return True
+            raise
 
     async def shutdown(self) -> None:
         tasks = [task for task in self._tasks.values() if not task.done()]

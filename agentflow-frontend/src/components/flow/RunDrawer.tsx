@@ -15,6 +15,8 @@ const badgeClass: Record<EventType, string> = {
   plan: "badge-blue",
   plan_retry: "badge-orange",
   verification: "badge-green",
+  agent_phase: "badge-blue",
+  plan_step: "badge-cyan",
   human_required: "badge-purple",
   run_completed: "badge-green",
   run_failed: "badge-red",

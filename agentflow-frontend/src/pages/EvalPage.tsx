@@ -7,6 +7,7 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { agentsApi } from "@/api/agents";
 import { evalApi } from "@/api/eval";
@@ -56,6 +57,7 @@ export function EvalPage() {
   const [versionReport, setVersionReport] = useState<VersionEvalReport | null>(null);
   const [targetFilter, setTargetFilter] = useState<"" | "agent" | "flow">("");
   const [detailTab, setDetailTab] = useState<"overview" | "trace">("overview");
+  const [detailOpen, setDetailOpen] = useState(false);
   const [busyRun, setBusyRun] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -112,6 +114,20 @@ export function EvalPage() {
     };
   }, [selected]);
 
+  useEffect(() => {
+    if (!detailOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDetailOpen(false);
+    };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [detailOpen]);
+
   const resultByRun = useMemo(() => {
     const map = new Map<string, EvaluationResult>();
     results.forEach((item) => {
@@ -140,6 +156,7 @@ export function EvalPage() {
         const result = await evalApi.evaluate(run.id);
         setSelected(result);
         setDetailTab("overview");
+        setDetailOpen(true);
         await load();
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "评测失败");
@@ -152,7 +169,9 @@ export function EvalPage() {
 
   const openResult = useCallback((result: EvaluationResult) => {
     setSelected(result);
-    setDetailTab("overview");
+    // 详情以独立弹窗打开，默认展示用户最关心的过程轨迹。
+    setDetailTab("trace");
+    setDetailOpen(true);
   }, []);
 
   const openVersion = useCallback(async (runId?: string | null) => {
@@ -161,6 +180,7 @@ export function EvalPage() {
       const result = await evalApi.getRun(runId);
       setSelected(result);
       setDetailTab("trace");
+      setDetailOpen(true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "该版本代表运行尚未评测");
     }
@@ -378,9 +398,20 @@ export function EvalPage() {
         </table>
       </div>
 
-      {selected ? (
-        <div className="card p-4 mb-4">
-          <div className="flex items-start justify-between mb-3">
+      {detailOpen && selected ? (
+        <div
+          className="fixed inset-0 z-[60] flex items-start justify-center bg-ink/40 p-3 sm:p-6"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setDetailOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="评测详情"
+            className="card w-full max-w-[1120px] max-h-[calc(100vh-1.5rem)] sm:max-h-[calc(100vh-3rem)] flex flex-col overflow-hidden shadow-2xl"
+          >
+          <div className="px-4 py-3 border-b border-line flex items-start justify-between gap-3 bg-white shrink-0">
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-[14px]">评测详情</span>
@@ -397,23 +428,33 @@ export function EvalPage() {
                 {selected.rubricVersion}
               </div>
             </div>
-            <div className="flex gap-1">
-              {[
-                { label: "指标与归因", value: "overview" as const },
-                { label: "结构化 Trace", value: "trace" as const },
-              ].map((tab) => (
-                <button
-                  key={tab.value}
-                  className={`px-2.5 py-1 rounded-sm text-[11px] ${
-                    detailTab === tab.value ? "bg-ink text-white" : "bg-slate-50 text-ink-2"
-                  }`}
-                  onClick={() => setDetailTab(tab.value)}
-                >
-                  {tab.label}
-                </button>
-              ))}
+            <div className="flex items-center gap-2">
+              <div className="flex gap-1">
+                {[
+                  { label: "指标与归因", value: "overview" as const },
+                  { label: "结构化 Trace", value: "trace" as const },
+                ].map((tab) => (
+                  <button
+                    key={tab.value}
+                    className={`px-2.5 py-1 rounded-sm text-[11px] ${
+                      detailTab === tab.value ? "bg-ink text-white" : "bg-slate-50 text-ink-2"
+                    }`}
+                    onClick={() => setDetailTab(tab.value)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                aria-label="关闭详情"
+                className="p-1.5 rounded-sm bg-slate-50 text-ink-2 hover:text-ink hover:bg-slate-100"
+                onClick={() => setDetailOpen(false)}
+              >
+                <X size={16} />
+              </button>
             </div>
           </div>
+          <div className="p-4 overflow-y-auto">
 
           {selected.hardFailures.length > 0 ? (
             <div className="mb-3 rounded-sm border border-danger/30 bg-danger/5 px-3 py-2 text-[11px] text-danger flex flex-wrap gap-2">
@@ -601,6 +642,50 @@ export function EvalPage() {
             </div>
           ) : (
             <div>
+              <div className="mb-3 rounded-sm border border-line bg-slate-50/60 p-3">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+                    <Activity size={13} className="text-violet" /> 轨迹评价
+                  </div>
+                  <span className="text-[11px] text-ink-3">
+                    轨迹得分{" "}
+                    <b className={`text-[14px] ${scoreColor(selected.groups.trajectory ?? 0)}`}>
+                      {(selected.groups.trajectory ?? 0).toFixed(1)}
+                    </b>
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 xl:grid-cols-5 gap-2">
+                  {selected.metrics
+                    .filter((metric) => metric.group === "trajectory")
+                    .map((metric) => (
+                      <div key={metric.id} className="rounded-sm border border-line bg-white px-2.5 py-2">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-medium truncate" title={metric.name}>
+                            {metric.name}
+                          </span>
+                          <span
+                            className={`badge ${
+                              metric.status === "pass"
+                                ? "badge-green"
+                                : metric.status === "warn"
+                                  ? "badge-orange"
+                                  : "badge-red"
+                            }`}
+                          >
+                            {metric.status}
+                          </span>
+                        </div>
+                        <div className={`text-[16px] font-semibold mt-1 ${scoreColor(metric.score * 100)}`}>
+                          {(metric.score * 100).toFixed(0)}
+                        </div>
+                        <div className="text-[10px] text-ink-3 truncate" title={metric.detail}>
+                          {metric.detail || "—"}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+              <div className="text-[12px] font-semibold mb-2">过程时间线</div>
               <div className="flex flex-wrap gap-2 text-[11px] text-ink-3 mb-2">
                 <span className="chip">事件 {selected.trace.eventCount}</span>
                 <span className="chip">token 合并 {selected.trace.tokenEventCount} 条</span>
@@ -635,6 +720,8 @@ export function EvalPage() {
               </div>
             </div>
           )}
+          </div>
+          </div>
         </div>
       ) : null}
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchEventSource } from "@microsoft/fetch-event-source";
-import { ArrowLeft, Bot, Download, MessagesSquare, Plus, Send, Settings2, Trash2 } from "lucide-react";
+import { ArrowLeft, Bot, Download, MessagesSquare, Plus, Send, Settings2, Square, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { agentsApi } from "@/api/agents";
 import { ApiError } from "@/api/client";
@@ -12,6 +12,8 @@ import {
   type Agent,
   type AgentVariable,
 } from "@/types/agent";
+import type { RunEvent } from "@/types/run";
+import { AgentRunProcess } from "./AgentRunProcess";
 
 const STATUS_LABEL: Record<string, string> = {
   pending: "排队中",
@@ -73,13 +75,18 @@ export function AgentChatPanel({
   const [variableText, setVariableText] = useState<Record<string, string>>({});
   const [showVariables, setShowVariables] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [streamRun, setStreamRun] = useState<{ runId: string; conversationId: string } | null>(null);
+  const [runEvents, setRunEvents] = useState<Record<string, RunEvent[]>>({});
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
   const initializingRef = useRef(false);
+  const sendLockRef = useRef(false);
+  const lastSendAtRef = useRef(0);
 
   const scope = useMemo(
     () => ({ agentId, flowId: flowId || undefined, nodeId: nodeId || undefined }),
@@ -210,7 +217,6 @@ export function AgentChatPanel({
       if (finished) return;
       finished = true;
       controller.abort();
-      setSending(false);
       setStreamRun(null);
       try {
         const detail = await chatApi.get(conversationId);
@@ -221,8 +227,20 @@ export function AgentChatPanel({
             item.id === detail.id ? { ...item, title: detail.title, updatedAt: detail.updatedAt } : item,
           ),
         );
+        // 队列里的补充消息会在上一个 run 落终态后立刻启动；
+        // 重载后如果还有 pending assistant，直接续订新 run，不需要用户刷新。
+        const pending = lastPendingAssistant(detail.messages);
+        if (pending?.runId) {
+          setStreamRun({ runId: pending.runId, conversationId });
+          setSending(true);
+          setNotice("排队消息已开始执行。");
+        } else {
+          setSending(false);
+          setNotice(null);
+        }
       } catch {
         // 重载失败保留已流出的文本，下次发消息再对齐
+        setSending(false);
       }
     };
 
@@ -236,14 +254,25 @@ export function AgentChatPanel({
       },
       async onmessage(message) {
         if (!message.data) return;
-        let event: { seq: number; type: string; payload?: Record<string, unknown> };
+        let event: RunEvent;
         try {
-          event = JSON.parse(message.data);
+          event = JSON.parse(message.data) as RunEvent;
         } catch {
           return;
         }
         if (event.seq <= lastSeq) return;
         lastSeq = event.seq;
+        setRunEvents((prev) => {
+          const existing = prev[event.runId] ?? [];
+          if (existing.some((item) => item.seq === event.seq)) return prev;
+          // 正文 token 已经单独累加到消息里；这里只留一个轻量标记，
+          // 让过程卡知道当前在“组织回答”，避免上千条 token 事件拖慢渲染。
+          if (event.type === "token" && existing[existing.length - 1]?.type === "token") {
+            return prev;
+          }
+          const stored = event.type === "token" ? { ...event, payload: {} } : event;
+          return { ...prev, [event.runId]: [...existing, stored] };
+        });
         if (event.type === "token") {
           const text = String(event.payload?.text ?? "");
           if (!text) return;
@@ -262,12 +291,20 @@ export function AgentChatPanel({
       onerror(err) {
         throw err;
       },
-    }).catch(() => {
-      if (!finished && !disposed) {
-        setSending(false);
-        setStreamRun(null);
-        setError("SSE 连接中断，点左侧会话可重新加载当前状态");
+    }).catch(async () => {
+      if (finished || disposed) return;
+      try {
+        // 终态帧可能因连接关闭被截断：回读服务端，交给 finish 统一收尾；
+        // 若队列已启动下一个 run，finish 会重新订阅它。
+        await chatApi.get(streamRun.conversationId);
+        await finish(streamRun.conversationId);
+        return;
+      } catch {
+        // 网络仍不可用时按中断提示，保留已流出的文本
       }
+      setSending(false);
+      setStreamRun(null);
+      setError("SSE 连接中断，点左侧会话可重新加载当前状态");
     });
 
     return () => {
@@ -293,14 +330,22 @@ export function AgentChatPanel({
 
   const send = async () => {
     const text = input.trim();
-    if (!text || !active || sending || missingRequired.length > 0) return;
+    if (!text || !active || sendLockRef.current || missingRequired.length > 0) return;
+    // 300ms 防抖：双击 / 连按 Enter 只发一次；运行中的再次发送会走后端队列。
+    const now = Date.now();
+    if (now - lastSendAtRef.current < 300) return;
+    lastSendAtRef.current = now;
     const blocked = beforeSend?.();
     if (blocked) {
       setError(blocked);
       return;
     }
+    const wasRunning = sending;
+    sendLockRef.current = true;
     setSending(true);
+    setCancelling(false);
     setError(null);
+    setNotice(null);
     try {
       const turn = await chatApi.sendTurn(active.id, text, buildVariables());
       setInput("");
@@ -312,21 +357,56 @@ export function AgentChatPanel({
           item.id === detail.id ? { ...item, title: detail.title, updatedAt: detail.updatedAt } : item,
         ),
       );
+      if (turn.queued) {
+        setNotice(
+          `已加入队列（第 ${turn.queuePosition} 条）。当前任务结束后会自动发送；点「停止」会一并取消。`,
+        );
+        return;
+      }
       const assistant = lastPendingAssistant(detail.messages);
-      if (assistant?.runId === turn.runId) {
+      if (turn.runId && assistant?.runId === turn.runId) {
         setStreamRun({ runId: turn.runId, conversationId: active.id });
       } else {
         setSending(false);
       }
     } catch (err) {
-      setSending(false);
+      setSending(wasRunning);
       if (err instanceof ApiError) setError(`${err.message}${err.code ? `（${err.code}）` : ""}`);
       else setError(err instanceof Error ? err.message : "发送失败");
+    } finally {
+      sendLockRef.current = false;
+    }
+  };
+
+  const cancel = async () => {
+    if (!active || !sending || cancelling) return;
+    setCancelling(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await chatApi.cancel(active.id);
+      if (result.status === "stopping") {
+        setNotice(`正在停止当前任务${result.clearedQueue ? `，已取消 ${result.clearedQueue} 条排队消息` : ""}…`);
+        return;
+      }
+      setSending(false);
+      setStreamRun(null);
+      await loadDetail(active.id, false);
+      setNotice(
+        result.status === "cancelled"
+          ? `已停止当前任务${result.clearedQueue ? `，并取消 ${result.clearedQueue} 条排队消息` : ""}。`
+          : "当前任务已结束。",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "停止任务失败");
+    } finally {
+      setCancelling(false);
     }
   };
 
   const openConversation = (conversationId: string) => {
     setError(null);
+    setNotice(null);
     setStreamRun(null);
     setSending(false);
     void loadDetail(conversationId).catch((err) =>
@@ -337,6 +417,7 @@ export function AgentChatPanel({
   const newConversation = async () => {
     if (!agent) return;
     setError(null);
+    setNotice(null);
     try {
       const created = await chatApi.create(scope, agent.name);
       setConversations((prev) => [created, ...prev]);
@@ -395,10 +476,10 @@ export function AgentChatPanel({
           </Link>
           <Bot size={16} className="text-primary" />
           <span className="text-[14px] font-semibold truncate">{agent.name}</span>
-          <span className={`chip ${flowId ? "!bg-violet-50 !text-violet" : ""}`}>
+          <span className={`chip hidden lg:inline-flex ${flowId ? "!bg-violet-50 !text-violet" : ""}`}>
             {flowId ? `节点作用域 ${nodeId}` : "Agent 直聊"}
           </span>
-          <span className="text-[11px] text-ink-3">进入时默认新会话 · 历史会话可手动切换</span>
+          <span className="hidden 2xl:inline text-[11px] text-ink-3">进入时默认新会话 · 历史会话可手动切换</span>
           <Link className="ml-auto text-[12px] text-primary hover:underline" to={`/agents/${agent.id}`}>编辑 Agent</Link>
         </div>
       )}
@@ -548,13 +629,24 @@ export function AgentChatPanel({
             {messages.map((message) =>
               message.role === "user" ? (
                 <div key={message.id} className="flex justify-end">
-                  <div className="max-w-[72%] rounded-lg bg-primary text-white px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap">
-                    {message.content}
+                  <div className="flex flex-col items-end gap-1 max-w-[72%]">
+                    <div className="rounded-lg bg-primary text-white px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap">
+                      {message.content}
+                    </div>
+                    {message.status === "queued" && (
+                      <span className="text-[10px] text-ink-3">
+                        排队中 · 当前任务结束后自动发送
+                      </span>
+                    )}
                   </div>
                 </div>
               ) : (
                 <div key={message.id} className="flex justify-start">
-                  <div className="max-w-[76%] min-w-[120px]">
+                  <div className="w-full max-w-[84%] min-w-[180px]">
+                    <AgentRunProcess
+                      message={message}
+                      events={message.runId ? runEvents[message.runId] ?? [] : []}
+                    />
                     <div className="rounded-lg border border-line bg-white px-3.5 py-2 text-[13px] leading-relaxed whitespace-pre-wrap">
                       {message.content || (
                         <span className="text-ink-3">
@@ -612,13 +704,23 @@ export function AgentChatPanel({
                 {sendWarning}
               </div>
             )}
+            {(error || notice) && (
+              <div
+                className={`mb-2 rounded-sm border px-2.5 py-1.5 text-[11px] ${
+                  error
+                    ? "border-danger/30 bg-danger-50 text-danger"
+                    : "border-ok/30 bg-ok-50 text-ok"
+                }`}
+              >
+                {error || notice}
+              </div>
+            )}
             <div className="flex items-end gap-2">
               <textarea
                 className="field min-h-[46px] max-h-[140px] resize-y"
                 rows={2}
                 value={input}
-                disabled={sending}
-                placeholder={sending ? "上一轮还在运行…" : "输入消息，Enter 发送 / Shift+Enter 换行"}
+                placeholder={sending ? "当前任务执行中，可继续输入补充，发送后进入队列…" : "输入消息，Enter 发送 / Shift+Enter 换行"}
                 onChange={(event) => setInput(event.target.value)}
                 onCompositionStart={() => { composingRef.current = true; }}
                 onCompositionEnd={() => { composingRef.current = false; }}
@@ -629,14 +731,25 @@ export function AgentChatPanel({
                   }
                 }}
               />
-              <button className="btn-primary !py-2" disabled={sending || !input.trim() || missingRequired.length > 0} onClick={() => void send()}>
-                <Send size={14} className="inline mr-1 -mt-0.5" />发送
+              {sending && (
+                <button className="btn !py-2 inline-flex items-center" disabled={cancelling} onClick={() => void cancel()}>
+                  <Square size={12} className="mr-1" />{cancelling ? "停止中…" : "停止"}
+                </button>
+              )}
+              <button
+                className="btn-primary !py-2"
+                disabled={!input.trim() || missingRequired.length > 0 || cancelling}
+                onClick={() => void send()}
+              >
+                <Send size={14} className="inline mr-1 -mt-0.5" />{sending ? "排队" : "发送"}
               </button>
             </div>
             <div className="text-[10px] text-ink-3 mt-1.5">
-              {missingRequired.length > 0
-                ? `必填变量未填：${missingRequired.map((item) => item.key).join("、")}`
-                : "对话历史取最近 6 轮 / 3000 字（硬截断）；每轮都会创建 targetType=agent 的 run。"}
+              {sending
+                ? "当前任务执行中：输入框可继续补充，发送会排队到本轮结束后自动执行；点「停止」会取消当前任务并清空排队。"
+                : missingRequired.length > 0
+                  ? `必填变量未填：${missingRequired.map((item) => item.key).join("、")}`
+                  : "对话历史取最近 6 轮 / 3000 字（硬截断）；每轮都会创建 targetType=agent 的 run。"}
             </div>
           </div>
         </section>

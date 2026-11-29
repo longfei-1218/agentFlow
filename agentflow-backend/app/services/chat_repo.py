@@ -4,7 +4,7 @@ import uuid
 import orjson
 
 from app.database import db
-from app.models.chat import ChatMessage, ChatTurnResult, Conversation
+from app.models.chat import ChatMessage, ChatTurnResult, Conversation, ChatProcess, ChatProcessStep, ChatProcessTool
 from app.services.event_bus import utc_now
 from app.services.tenancy import require_owner
 
@@ -155,6 +155,20 @@ async def get_conversation(
     return _row_to_conversation(row)
 
 
+async def active_run_for_conversation(
+    conversation_id: str, *, owner_id: str | None = None
+) -> str | None:
+    """同一会话是否已有未结束的 run；用于对话串行保护。"""
+    owner = owner_id or require_owner()
+    row = await db.fetchone(
+        "SELECT id FROM runs WHERE conversation_id = ? AND owner_id = ? "
+        "AND status NOT IN ('succeeded', 'failed', 'cancelled') "
+        "ORDER BY started_at DESC LIMIT 1",
+        (conversation_id, owner),
+    )
+    return row["id"] if row else None
+
+
 async def touch_conversation(
     conversation_id: str, *, title: str | None = None, owner_id: str | None = None
 ) -> None:
@@ -209,6 +223,125 @@ async def turn_count(conversation_id: str, *, owner_id: str | None = None) -> in
     return int(row["n"]) if row else 0
 
 
+CHAT_QUEUE_MAX = 5
+
+
+class ChatQueueFull(LookupError):
+    pass
+
+
+async def enqueue_turn(
+    conversation_id: str,
+    content: str,
+    variables: dict | None = None,
+    *,
+    owner_id: str | None = None,
+) -> dict:
+    """运行中追加的消息入队，等当前 run 结束后自动串行派发。"""
+    owner = owner_id or require_owner()
+    await get_conversation(conversation_id, owner_id=owner)
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM chat_queue WHERE conversation_id = ? "
+        "AND owner_id = ? AND status = 'pending'",
+        (conversation_id, owner),
+    )
+    pending = int(row["n"]) if row else 0
+    if pending >= CHAT_QUEUE_MAX:
+        raise ChatQueueFull(f"排队消息最多 {CHAT_QUEUE_MAX} 条，请等当前任务完成")
+    queue_id = f"que_{uuid.uuid4().hex[:12]}"
+    now = utc_now()
+    await db.execute(
+        "INSERT INTO chat_queue "
+        "(id, conversation_id, owner_id, content, variables_json, status, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+        (
+            queue_id,
+            conversation_id,
+            owner,
+            content,
+            orjson.dumps(variables or {}).decode(),
+            now,
+            now,
+        ),
+    )
+    await touch_conversation(conversation_id, owner_id=owner)
+    return {"id": queue_id, "position": pending + 1, "pending": pending + 1}
+
+
+async def next_queued_turn(
+    conversation_id: str, *, owner_id: str | None = None
+) -> dict | None:
+    owner = owner_id or require_owner()
+    row = await db.fetchone(
+        "SELECT id, content, variables_json FROM chat_queue "
+        "WHERE conversation_id = ? AND owner_id = ? AND status = 'pending' "
+        "ORDER BY created_at ASC, id ASC LIMIT 1",
+        (conversation_id, owner),
+    )
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "content": row["content"],
+        "variables": orjson.loads(row["variables_json"] or "{}"),
+    }
+
+
+async def pending_queue_conversations() -> list[dict]:
+    """服务启动时找回有 pending 队列的会话（跨 owner）。"""
+    rows = await db.fetchall(
+        "SELECT conversation_id, owner_id FROM chat_queue "
+        "WHERE status = 'pending' GROUP BY conversation_id, owner_id "
+        "ORDER BY MIN(created_at) ASC"
+    )
+    return [
+        {"conversation_id": row["conversation_id"], "owner_id": row["owner_id"]}
+        for row in rows
+    ]
+
+
+async def mark_queued_dispatched(
+    queue_id: str, run_id: str, *, owner_id: str | None = None
+) -> None:
+    owner = owner_id or require_owner()
+    await db.execute(
+        "UPDATE chat_queue SET status = 'dispatched', run_id = ?, updated_at = ? "
+        "WHERE id = ? AND owner_id = ?",
+        (run_id, utc_now(), queue_id, owner),
+    )
+
+
+async def mark_queued_failed(
+    queue_id: str, error: str, *, owner_id: str | None = None
+) -> None:
+    owner = owner_id or require_owner()
+    await db.execute(
+        "UPDATE chat_queue SET status = 'failed', error = ?, updated_at = ? "
+        "WHERE id = ? AND owner_id = ?",
+        (error[:300], utc_now(), queue_id, owner),
+    )
+
+
+async def cancel_queued_turns(
+    conversation_id: str, *, owner_id: str | None = None
+) -> int:
+    """用户主动停止当前任务时，把还没派发的追加消息一起取消。"""
+    owner = owner_id or require_owner()
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM chat_queue WHERE conversation_id = ? "
+        "AND owner_id = ? AND status = 'pending'",
+        (conversation_id, owner),
+    )
+    count = int(row["n"]) if row else 0
+    if count:
+        await db.execute(
+            "UPDATE chat_queue SET status = 'cancelled', updated_at = ? "
+            "WHERE conversation_id = ? AND owner_id = ? AND status = 'pending'",
+            (utc_now(), conversation_id, owner),
+        )
+    return count
+
+
 async def _turn_rows(conversation_id: str, *, owner_id: str | None = None) -> list:
     owner = owner_id or require_owner()
     return await db.fetchall(
@@ -223,11 +356,68 @@ async def _turn_rows(conversation_id: str, *, owner_id: str | None = None) -> li
     )
 
 
+def _process_from_outputs(outputs: dict | None) -> ChatProcess | None:
+    """把 run outputs 里的计划和紧凑工具轨迹还原成聊天过程卡。"""
+    if not isinstance(outputs, dict):
+        return None
+    plan = outputs.get("_plan")
+    if not isinstance(plan, dict):
+        return None
+    raw_steps = plan.get("steps")
+    if not isinstance(raw_steps, list):
+        return None
+    titles = [str(item).strip() for item in raw_steps if str(item).strip()]
+    if not titles:
+        return None
+    states = plan.get("stepStates")
+    if not isinstance(states, list) or len(states) != len(titles):
+        states = ["pending"] * len(titles)
+    notes = plan.get("stepNotes") if isinstance(plan.get("stepNotes"), dict) else {}
+    steps = [
+        ChatProcessStep(
+            index=index + 1,
+            title=title,
+            status=str(states[index] if states[index] in {"pending", "running", "completed", "failed"} else "pending"),
+            note=str(notes.get(str(index + 1)) or "")[:160],
+        )
+        for index, title in enumerate(titles)
+    ]
+    tools: list[ChatProcessTool] = []
+    raw_tools = outputs.get("_tool_calls")
+    if isinstance(raw_tools, list):
+        for item in raw_tools:
+            if not isinstance(item, dict):
+                continue
+            tools.append(
+                ChatProcessTool(
+                    name=str(item.get("tool") or item.get("name") or "工具")[:80],
+                    status="ok" if item.get("ok", True) else "error",
+                    latency_ms=int(item.get("latencyMs") or 0),
+                    error=str(item.get("error") or "")[:200],
+                )
+            )
+    raw_verification = outputs.get("_verification")
+    verification = None
+    if isinstance(raw_verification, dict):
+        verification = {
+            "ok": bool(raw_verification.get("ok")),
+            "errors": [str(item)[:200] for item in (raw_verification.get("errors") or [])][:3],
+            "warnings": [str(item)[:200] for item in (raw_verification.get("warnings") or [])][:3],
+        }
+    return ChatProcess(
+        goal=str(plan.get("goal") or "").strip()[:200],
+        steps=steps,
+        tools=tools,
+        verification=verification,
+    )
+
+
 async def conversation_messages(
     conversation_id: str, *, owner_id: str | None = None
 ) -> list[ChatMessage]:
     messages: list[ChatMessage] = []
-    for row in await _turn_rows(conversation_id, owner_id=owner_id):
+    owner = owner_id or require_owner()
+    for row in await _turn_rows(conversation_id, owner_id=owner):
         status = row["status"] or "pending"
         outputs = orjson.loads(row["outputs_json"]) if row["outputs_json"] else None
         artifacts: list[dict] = []
@@ -263,8 +453,24 @@ async def conversation_messages(
                     tokens=int(row["token_usage"] or 0),
                     cost=float(row["cost"] or 0.0),
                     artifacts=artifacts,
+                    process=_process_from_outputs(outputs),
                 )
             )
+    queued = await db.fetchall(
+        "SELECT id, content FROM chat_queue WHERE conversation_id = ? "
+        "AND owner_id = ? AND status = 'pending' ORDER BY created_at ASC, id ASC",
+        (conversation_id, owner),
+    )
+    for row in queued:
+        messages.append(
+            ChatMessage(
+                id=f"{row['id']}:user",
+                role="user",
+                content=row["content"],
+                turn_id=row["id"],
+                status="queued",
+            )
+        )
     return messages
 
 

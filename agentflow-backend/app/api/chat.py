@@ -1,4 +1,6 @@
 """Agent 对话 API：会话 + 每轮一次 Agent Run。"""
+import asyncio
+import logging
 import uuid
 
 import orjson
@@ -19,22 +21,32 @@ from app.models.run import RunStatus
 from app.services import agent_repo, agent_service
 from app.services.chat_repo import (
     ConversationNotFound,
+    ChatQueueFull,
+    active_run_for_conversation,
     add_turn,
     build_history,
+    cancel_queued_turns,
     conversation_messages,
     create_conversation,
     delete_conversation,
+    enqueue_turn,
     find_or_create_conversation,
     get_conversation,
     list_conversations,
+    mark_queued_dispatched,
+    mark_queued_failed,
+    next_queued_turn,
+    pending_queue_conversations,
     touch_conversation,
     turn_count,
 )
-from app.services.event_bus import event_bus
+from app.services.chat_rate_limit import chat_rate_limiter
+from app.services.event_bus import event_bus, utc_now
 from app.services.flow_repo import load_flow
 from app.services.run_manager import run_manager
-from app.services.run_repo import max_seq
+from app.services.run_repo import load_run, max_seq, update_run
 from app.services.settings_repo import get_llm_config
+from app.services.tenancy import require_owner
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -44,6 +56,19 @@ def _not_found(message: str) -> JSONResponse:
         status_code=404,
         content={"code": "CONVERSATION_NOT_FOUND", "message": message, "detail": None},
     )
+
+
+_TURN_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+def _turn_lock(conversation_id: str) -> asyncio.Lock:
+    """单进程内的同会话串行锁；多 worker 部署时还需数据库唯一约束兜底。"""
+    key = (id(asyncio.get_running_loop()), conversation_id)
+    lock = _TURN_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _TURN_LOCKS[key] = lock
+    return lock
 
 
 def _chat_variable(agent: Agent) -> str | None:
@@ -133,8 +158,25 @@ async def remove(conversation_id: str):
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def send_turn(conversation_id: str, payload: ChatTurnCreate):
+    async with _turn_lock(conversation_id):
+        return await _send_turn_locked(conversation_id, payload)
+
+
+async def _send_turn_locked(conversation_id: str, payload: ChatTurnCreate):
+    owner = require_owner()
+    allowed, retry_after = chat_rate_limiter.consume(owner)
+    if not allowed:
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            content={
+                "code": "CHAT_RATE_LIMITED",
+                "message": f"发送太频繁，请 {retry_after} 秒后再试",
+                "detail": None,
+            },
+        )
     try:
-        conversation = await get_conversation(conversation_id)
+        conversation = await get_conversation(conversation_id, owner_id=owner)
     except ConversationNotFound as exc:
         return _not_found(str(exc))
 
@@ -146,29 +188,13 @@ async def send_turn(conversation_id: str, payload: ChatTurnCreate):
             content={"code": "AGENT_NOT_FOUND", "message": str(exc), "detail": None},
         )
 
+    # 入队前先做一次必填变量校验，避免排到了才发现 422。
+    queued_vars = dict(payload.variables)
     chat_var = _chat_variable(agent)
-    variables = dict(payload.variables)
-    chat_text: str | None = None
     if chat_var is not None:
-        variables[chat_var] = payload.content.strip()
-        if f"{{{{{chat_var}}}}}" not in agent.prompt.template:
-            # 变量存在但模板没引用它，消息同样不能丢
-            chat_text = payload.content.strip()
-    else:
-        # 零变量 / 没有 string 变量的 Agent：把消息追加到模板末尾
-        chat_text = payload.content.strip()
-    history_text = await build_history(conversation_id)
-    has_history_var = any(var.key == "history" for var in agent.variables)
-    chat_history: str | None = None
-    if has_history_var:
-        variables["history"] = history_text
-    elif history_text.strip():
-        # Agent 没有声明 history 变量时，仍然把最近会话注入执行器，
-        # 避免多轮追问时完全失忆；有 history 变量时沿用模板注入，防止重复。
-        chat_history = history_text
-
+        queued_vars[chat_var] = payload.content.strip()
     try:
-        variables = agent_service.normalize_variables(agent, variables)
+        agent_service.normalize_variables(agent, queued_vars)
     except ValueError as exc:
         return JSONResponse(
             status_code=422,
@@ -186,12 +212,81 @@ async def send_turn(conversation_id: str, payload: ChatTurnCreate):
             },
         )
 
-    run = await create_agent_run(agent, variables, conversation_id=conversation_id)
-    is_first = await turn_count(conversation_id) == 0
-    turn_id = await add_turn(conversation_id, payload.content.strip(), run.id)
+    active_run_id = await active_run_for_conversation(conversation_id, owner_id=owner)
+    if active_run_id:
+        try:
+            queued = await enqueue_turn(
+                conversation_id,
+                payload.content.strip(),
+                payload.variables,
+                owner_id=owner,
+            )
+        except ChatQueueFull as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"code": "CHAT_QUEUE_FULL", "message": str(exc), "detail": None},
+            )
+        return ChatTurnResult(
+            conversation_id=conversation_id,
+            turn_id=queued["id"],
+            status="queued",
+            queued=True,
+            queue_id=queued["id"],
+            queue_position=queued["position"],
+            active_run_id=active_run_id,
+        )
+
+    return await _start_conversation_turn(
+        conversation, agent, payload.content.strip(), payload.variables, owner_id=owner
+    )
+
+
+async def _start_conversation_turn(
+    conversation: Conversation,
+    agent: Agent,
+    content: str,
+    input_variables: dict,
+    *,
+    owner_id: str,
+    queue_id: str | None = None,
+):
+    chat_var = _chat_variable(agent)
+    variables = dict(input_variables)
+    chat_text: str | None = None
+    if chat_var is not None:
+        variables[chat_var] = content
+        if f"{{{{{chat_var}}}}}" not in agent.prompt.template:
+            chat_text = content
+    else:
+        # 零变量 / 没有 string 变量的 Agent：把消息追加到模板末尾
+        chat_text = content
+    history_text = await build_history(conversation.id, owner_id=owner_id)
+    has_history_var = any(var.key == "history" for var in agent.variables)
+    chat_history: str | None = None
+    if has_history_var:
+        variables["history"] = history_text
+    elif history_text.strip():
+        # Agent 没有声明 history 变量时，把最近会话注入执行器，避免多轮失忆。
+        chat_history = history_text
+
+    try:
+        variables = agent_service.normalize_variables(agent, variables)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={"code": "AGENT_INPUT_MISSING", "message": str(exc), "detail": None},
+        )
+
+    run = await create_agent_run(agent, variables, conversation_id=conversation.id)
+    is_first = await turn_count(conversation.id, owner_id=owner_id) == 0
+    turn_id = await add_turn(conversation.id, content, run.id, owner_id=owner_id)
     if is_first and conversation.title in ("新对话", agent.name):
-        title = payload.content.strip().splitlines()[0][:24]
-        await touch_conversation(conversation_id, title=title or conversation.title)
+        title = content.splitlines()[0][:24]
+        await touch_conversation(
+            conversation.id, title=title or conversation.title, owner_id=owner_id
+        )
+    if queue_id:
+        await mark_queued_dispatched(queue_id, run.id, owner_id=owner_id)
 
     event_bus.seed_seq(run.id, await max_seq(run.id))
     run_manager.launch(
@@ -202,12 +297,122 @@ async def send_turn(conversation_id: str, payload: ChatTurnCreate):
             variables,
             chat_text=chat_text,
             chat_history=chat_history,
-            user_text=payload.content.strip(),
+            user_text=content,
+            on_settled=lambda: _dispatch_next_queued(conversation.id, agent, owner_id),
         ),
     )
     return ChatTurnResult(
-        conversation_id=conversation_id,
+        conversation_id=conversation.id,
         turn_id=turn_id,
         run_id=run.id,
         status=RunStatus.PENDING.value,
     )
+
+
+async def _dispatch_next_queued(
+    conversation_id: str, agent: Agent, owner_id: str
+) -> None:
+    """当前 run 落终态后，按队列顺序自动派发下一条补充消息。"""
+    async with _turn_lock(conversation_id):
+        if await active_run_for_conversation(conversation_id, owner_id=owner_id):
+            return
+        queued = await next_queued_turn(conversation_id, owner_id=owner_id)
+        if queued is None:
+            return
+        try:
+            conversation = await get_conversation(conversation_id, owner_id=owner_id)
+            result = await _start_conversation_turn(
+                conversation,
+                agent,
+                str(queued["content"]),
+                dict(queued["variables"] or {}),
+                owner_id=owner_id,
+                queue_id=str(queued["id"]),
+            )
+            if isinstance(result, JSONResponse):
+                await mark_queued_failed(
+                    str(queued["id"]),
+                    "排队消息启动失败",
+                    owner_id=owner_id,
+                )
+        except Exception as exc:  # noqa: BLE001
+            await mark_queued_failed(
+                str(queued["id"]), f"{type(exc).__name__}: {exc}", owner_id=owner_id
+            )
+
+
+@router.post("/conversations/{conversation_id}/cancel")
+async def cancel_conversation(conversation_id: str):
+    """停止当前任务，并清空尚未派发的追加消息。"""
+    async with _turn_lock(conversation_id):
+        return await _cancel_conversation_locked(conversation_id)
+
+
+async def _cancel_conversation_locked(conversation_id: str):
+    owner = require_owner()
+    try:
+        await get_conversation(conversation_id, owner_id=owner)
+    except ConversationNotFound as exc:
+        return _not_found(str(exc))
+    cleared = await cancel_queued_turns(conversation_id, owner_id=owner)
+    run_id = await active_run_for_conversation(conversation_id, owner_id=owner)
+    if not run_id:
+        return {
+            "status": "idle",
+            "cancelled": False,
+            "clearedQueue": cleared,
+        }
+
+    run_manager.request_cancel(run_id)
+    stopped = await run_manager.wait(run_id, timeout=1.2)
+    if not stopped:
+        # 模型流阻塞在 await 上时协作令牌检查不到，宽限期后强制取消协程。
+        run_manager.force_cancel(run_id)
+        stopped = await run_manager.wait(run_id, timeout=1.0)
+    run = await load_run(run_id, owner_id=owner)
+    if run.status in (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED):
+        return {
+            "status": run.status.value,
+            "cancelled": run.status == RunStatus.CANCELLED,
+            "runId": run_id,
+            "clearedQueue": cleared,
+        }
+    if not stopped:
+        return {
+            "status": "stopping",
+            "cancelled": False,
+            "runId": run_id,
+            "clearedQueue": cleared,
+        }
+
+    # 执行任务已退出但没有自己写终态：由 API 兜底，避免一直显示运行中。
+    await event_bus.emit(
+        run_id, "run_failed", "agent", {"error": "用户取消", "cancelled": True}
+    )
+    await update_run(
+        run_id, status=RunStatus.CANCELLED.value, error="用户取消", finished_at=utc_now()
+    )
+    return {
+        "status": RunStatus.CANCELLED.value,
+        "cancelled": True,
+        "runId": run_id,
+        "clearedQueue": cleared,
+    }
+
+
+async def resume_pending_queues() -> None:
+    """服务启动后为 pending 队列续跑；上一个进程留下的活跃 run 已先落 failed。"""
+    rows = await pending_queue_conversations()
+    for row in rows:
+        try:
+            conversation = await get_conversation(
+                row["conversation_id"], owner_id=row["owner_id"]
+            )
+            agent = await agent_repo.get_agent(conversation.agent_id)
+            await _dispatch_next_queued(
+                conversation.id, agent, str(row["owner_id"])
+            )
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception(
+                "恢复排队消息失败 conversation=%s", row["conversation_id"]
+            )

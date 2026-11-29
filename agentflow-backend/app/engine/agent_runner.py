@@ -504,6 +504,7 @@ PLANNER_SYSTEM = """你是任务规划器，只负责把用户任务拆成可执
 {
   "goal": "一句话目标",
   "steps": ["按顺序执行的步骤"],
+  "step_tools": ["与 steps 等长的工具名；该步主要用哪个工具就填 function 名或 alias，纯思考/归纳/验收步骤填空字符串"],
   "must_include": ["最终产物正文或最终回答中必须逐字出现的短词（项目名、文件名、技术关键词等）"],
   "artifact_policy": "none|optional|required",
   "artifact_count": 1,
@@ -513,6 +514,7 @@ PLANNER_SYSTEM = """你是任务规划器，只负责把用户任务拆成可执
 }
 规则：
 - steps 最多 6 条，每条不超过 40 字；整个 JSON 不超过 800 字，禁止复述任务上下文或简历原文。
+- step_tools 必须与 steps 等长；只能填“可用工具”清单里的 function 名或 alias，纯思考/归纳/验收步骤填 ""。
 - must_include 只放能机械匹配的短词，不要把整句验收标准放进来；文件名、路径、扩展名不要放进去（它们不在产物正文里）。
 - artifact_policy：用户只要文字回答时为 none；生成文件是目标时为 required；文件只是可选补充时为 optional。
 - artifact_count：本轮应交付的产物数量，默认 1；用户明确要多份/多格式时才大于 1。
@@ -524,6 +526,104 @@ PLANNER_SYSTEM = """你是任务规划器，只负责把用户任务拆成可执
 ARTIFACT_HINT_RE = re.compile(
     r"(?i)(\bdocx\b|\bword\b|\bpdf\b|\bhtml\b|\bmarkdown\b|文件|下载|产物|附件)"
 )
+
+def _ensure_plan_state(plan: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """保证 steps / stepStates / stepNotes 三者长度一致，缺的补 pending。"""
+    steps = _as_string_list(plan.get("steps"))
+    states = plan.get("stepStates")
+    if not isinstance(states, list) or len(states) != len(steps):
+        states = ["pending"] * len(steps)
+        plan["stepStates"] = states
+    if not isinstance(plan.get("stepNotes"), dict):
+        plan["stepNotes"] = {}
+    return steps, states
+
+
+def _set_plan_step(
+    plan: dict[str, Any], index: int, status: str, note: str = ""
+) -> dict[str, Any] | None:
+    """代码驱动的步骤状态更新；同一状态重复上报直接去重。"""
+    steps, states = _ensure_plan_state(plan)
+    if not steps or index < 0 or index >= len(steps):
+        return None
+    if status not in {"running", "completed", "failed"}:
+        return None
+    if states[index] == "completed" and status != "completed":
+        return None
+    cleaned = re.sub(r"\s+", " ", note or "").strip()[:160]
+    old_note = str((plan.get("stepNotes") or {}).get(str(index + 1)) or "")
+    if states[index] == status and old_note == cleaned:
+        return None
+    states[index] = status
+    notes = plan.get("stepNotes")
+    if not isinstance(notes, dict):
+        notes = {}
+        plan["stepNotes"] = notes
+    if cleaned:
+        notes[str(index + 1)] = cleaned
+    return {
+        "step": index + 1,
+        "total": len(steps),
+        "title": steps[index],
+        "status": status,
+        "note": cleaned,
+    }
+
+
+async def _emit_plan_step(
+    plan: dict[str, Any],
+    index: int,
+    status: str,
+    note: str,
+    emit: EmitFn | None,
+) -> None:
+    event = _set_plan_step(plan, index, status, note)
+    if event and emit:
+        await emit("plan_step", event)
+
+
+def _active_step_index(plan: dict[str, Any]) -> int | None:
+    _, states = _ensure_plan_state(plan)
+    for index, state in enumerate(states):
+        if state == "running":
+            return index
+    for index, state in enumerate(states):
+        if state == "pending":
+            return index
+    return None
+
+
+def _step_for_tool(plan: dict[str, Any], fc_name: str) -> int | None:
+    """按计划里的 step_tools 找当前工具对应的步骤；找不到再退回当前步骤。"""
+    steps, states = _ensure_plan_state(plan)
+    tools = plan.get("stepTools")
+    if isinstance(tools, list):
+        for index, tool_name in enumerate(tools[: len(steps)]):
+            if states[index] == "completed":
+                continue
+            if str(tool_name or "").strip() == fc_name:
+                return index
+    return _active_step_index(plan)
+
+
+def _resolve_step_tools(
+    plan: dict[str, Any], bound: list[BoundTool]
+) -> list[str]:
+    """把模型写的 function / alias / 展示名统一成 fc_name，非法值置空。"""
+    steps = _as_string_list(plan.get("steps"))
+    raw = _as_aligned_list(plan.get("step_tools") or plan.get("stepTools"))
+    lookup: dict[str, str] = {}
+    for item in bound:
+        for key in (item.fc_name, item.alias, item.display_name):
+            value = str(key or "").strip().lower()
+            if value:
+                lookup[value] = item.fc_name
+    resolved: list[str] = []
+    for index in range(len(steps)):
+        value = raw[index].lower() if index < len(raw) else ""
+        resolved.append(lookup.get(value, ""))
+    plan["stepTools"] = resolved
+    return resolved
 
 
 def _append_narration(parts: list[str], text: str) -> None:
@@ -540,6 +640,13 @@ def _as_string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [str(item).strip() for item in value if str(item).strip()]
+
+
+def _as_aligned_list(value: Any) -> list[str]:
+    """保留空位，用于必须与 steps 下标对齐的 step_tools。"""
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() if item is not None else "" for item in value]
 
 
 def _normalize_plan(raw: dict[str, Any], prompt: str, raw_text: str = "") -> dict[str, Any]:
@@ -585,13 +692,16 @@ def _normalize_plan(raw: dict[str, Any], prompt: str, raw_text: str = "") -> dic
     if artifact_policy == "none":
         artifact_count = 0
 
-    must_include = _drop_filename_terms(
-        _as_string_list(raw.get("must_include") or raw.get("mustInclude")),
-        prompt,
+    must_include = _drop_count_terms(
+        _drop_filename_terms(
+            _as_string_list(raw.get("must_include") or raw.get("mustInclude")),
+            prompt,
+        )
     )
     return {
         "goal": goal,
         "steps": _as_string_list(raw.get("steps")),
+        "step_tools": _as_aligned_list(raw.get("step_tools") or raw.get("stepTools")),
         "must_include": must_include,
         "artifact_policy": artifact_policy,
         "artifact_required": artifact_policy == "required",
@@ -623,6 +733,20 @@ def _drop_filename_terms(terms: list[str], task_text: str) -> list[str]:
         if re.search(r"\.(?:docx?|pdf|html?|md|txt|xlsx?|pptx?|csv)$", term, re.I):
             continue
         if "/" in term or "\\" in term:
+            continue
+        kept.append(term)
+    return kept
+
+
+def _drop_count_terms(terms: list[str]) -> list[str]:
+    """“3 条要点”“五个建议”是数量要求，不是必须逐字出现的正文关键词。"""
+    kept: list[str] = []
+    for term in terms:
+        if re.fullmatch(
+            r"\s*[0-9一二三四五六七八九十百两]+\s*(?:条|个|项|点|份|页|段|张|种|步|轮)"
+            r"[^\x00-\x7f]{0,6}\s*",
+            term,
+        ):
             continue
         kept.append(term)
     return kept
@@ -757,6 +881,10 @@ async def _make_plan(
     if not plan:
         plan = _fallback_plan(task_text)
     plan["allowed_tools"] = _resolve_allowed_tools(plan.get("allowed_tools"), bound)
+    steps = _as_string_list(plan.get("steps"))
+    plan["stepStates"] = ["pending"] * len(steps)
+    plan["stepNotes"] = {}
+    _resolve_step_tools(plan, bound)
     if emit:
         await emit("plan", plan)
     return plan
@@ -766,8 +894,10 @@ def _plan_block(plan: dict[str, Any]) -> str:
     return (
         "【执行计划（内部）】\n"
         + json.dumps(plan, ensure_ascii=False, indent=2)
-        + "\n\n执行要求：按 steps 顺序推进；must_include 的每一项必须出现在最终回答或产物正文；"
+        + "\n\n执行要求：按 steps 顺序推进；优先使用 step_tools 指定的工具；must_include 的每一项必须出现在最终回答或产物正文；"
         "open_questions 未确认时不要编造，必须在最终回答里明确列出。"
+        "\n\n步骤进度由运行时根据真实工具调用自动记录，你不需要、也没有进度上报工具；"
+        "请把注意力放在真正执行步骤上，不要为了展示进度调用无关工具。"
     )
 
 
@@ -959,7 +1089,8 @@ def _repair_prompt(verification: dict[str, Any]) -> str:
     )
 
 
-async def _execute_call(    call: dict,
+async def _execute_call(
+    call: dict,
     bound: list[BoundTool],
     *,
     emit: EmitFn | None,
@@ -1117,6 +1248,7 @@ async def _act_loop(
     called: set[str],
     rounds: int,
     narration_parts: list[str],
+    plan: dict[str, Any] | None = None,
 ) -> tuple[str, int]:
     """Act 节点：现有工具调用循环，只负责执行，不管理计划/验收。"""
     forced_retry = 0
@@ -1174,6 +1306,27 @@ async def _act_loop(
                 else:
                     hint = "模型没有返回任何文本"
                 raise AgentRunError(f"空回答：{hint}", code="AGENT_EMPTY_ANSWER")
+            if plan:
+                steps, states = _ensure_plan_state(plan)
+                step_tools = plan.get("stepTools")
+                for index, state in enumerate(states):
+                    if state not in {"pending", "running"}:
+                        continue
+                    tool_name = ""
+                    if isinstance(step_tools, list) and index < len(step_tools):
+                        tool_name = str(step_tools[index] or "")
+                    if tool_name and tool_name not in called:
+                        await _emit_plan_step(
+                            plan,
+                            index,
+                            "failed",
+                            f"未执行：{steps[index]}",
+                            emit,
+                        )
+                    else:
+                        await _emit_plan_step(
+                            plan, index, "completed", f"已完成：{steps[index]}", emit
+                        )
             return answer, rounds
 
         rounds += 1
@@ -1200,13 +1353,71 @@ async def _act_loop(
                 ],
             }
         )
+        round_steps: dict[int, list[bool]] = {}
+        tool_names: dict[int, str] = {}
         for call in result.tool_calls:
-            called.add(str(call.get("name") or ""))
-            messages.append(
-                await _execute_call(
-                    call, bound, emit=emit, trace=trace, artifacts=artifacts
-                )
+            name = str(call.get("name") or "")
+            called.add(name)
+            step_index: int | None = None
+            if plan:
+                step_index = _step_for_tool(plan, name)
+                if step_index is not None:
+                    steps, states = _ensure_plan_state(plan)
+                    if states[step_index] == "pending":
+                        active = _active_step_index(plan)
+                        if (
+                            active is not None
+                            and active != step_index
+                            and states[active] == "running"
+                        ):
+                            await _emit_plan_step(
+                                plan,
+                                active,
+                                "completed",
+                                f"已完成：{steps[active]}",
+                                emit,
+                            )
+                        await _emit_plan_step(
+                            plan,
+                            step_index,
+                            "running",
+                            f"正在执行：{steps[step_index]}",
+                            emit,
+                        )
+            message = await _execute_call(
+                call, bound, emit=emit, trace=trace, artifacts=artifacts
             )
+            messages.append(message)
+            if step_index is not None:
+                failed = str(message.get("content") or "").startswith("ERROR:")
+                round_steps.setdefault(step_index, []).append(not failed)
+                tool_names.setdefault(step_index, name)
+
+        if plan:
+            steps, states = _ensure_plan_state(plan)
+            for index, outcomes in round_steps.items():
+                if all(outcomes):
+                    await _emit_plan_step(
+                        plan, index, "completed", f"已完成：{steps[index]}", emit
+                    )
+                else:
+                    await _emit_plan_step(
+                        plan,
+                        index,
+                        "failed",
+                        f"执行失败：{tool_names.get(index) or '工具'}"
+                        f"（{steps[index]}）",
+                        emit,
+                    )
+            next_index = _active_step_index(plan)
+            if next_index is not None and states[next_index] == "pending":
+                await _emit_plan_step(
+                    plan,
+                    next_index,
+                    "running",
+                    f"准备执行：{steps[next_index]}",
+                    emit,
+                )
 
 
 async def run_agent(
@@ -1235,6 +1446,11 @@ async def run_agent(
 
     model = agent.model.name or llm_config.model
     usage = AgentUsage(model=model)
+    if emit:
+        await emit(
+            "agent_phase",
+            {"phase": "thinking", "message": "正在理解你的问题，整理任务约束"},
+        )
     prompt, bound, force_names, knowledge_calls = await _build_prompt_and_resources(
         agent, values, emit=emit
     )
@@ -1270,6 +1486,11 @@ async def run_agent(
     )
     act_bound = bound
     if engineering_mode and agent.model.plan_enabled:
+        if emit:
+            await emit(
+                "agent_phase",
+                {"phase": "planning", "message": "正在把任务拆成可执行步骤"},
+            )
         plan = await _make_plan(
             agent,
             prompt,
@@ -1286,6 +1507,26 @@ async def run_agent(
         if plan.get("allowed_tools") is not None:
             allowed_fc = {item.fc_name for item in act_bound}
             force_names = {name for name in force_names if name in allowed_fc}
+        steps = _as_string_list(plan.get("steps"))
+        if steps:
+            # 进度由运行时根据真实工具调用推进，不再向模型暴露进度工具。
+            await _emit_plan_step(
+                plan, 0, "running", f"准备执行：{steps[0]}", emit
+            )
+        if emit:
+            await emit(
+                "agent_phase",
+                {
+                    "phase": "acting",
+                    "message": "计划已生成，开始执行",
+                    "totalSteps": len(_as_string_list(plan.get("steps"))),
+                },
+            )
+    elif emit:
+        await emit(
+            "agent_phase",
+            {"phase": "acting", "message": "已完成任务分析，开始处理"},
+        )
 
     tools = [item.schema() for item in act_bound] if act_bound else None
     force_tool_choice: str | dict | None = "auto" if tools else None
@@ -1317,9 +1558,15 @@ async def run_agent(
             called=called,
             rounds=rounds,
             narration_parts=narration_parts,
+            plan=plan,
         )
         if not (engineering_mode and agent.model.verify_enabled):
             break
+        if emit:
+            await emit(
+                "agent_phase",
+                {"phase": "verifying", "message": "正在核对结果与产物"},
+            )
         pruned = 0
         if plan.get("artifact_policy") == "required":
             expected = max(1, int(plan.get("artifact_count") or 1))
@@ -1395,6 +1642,11 @@ async def run_agent(
         outputs = {"text": answer}
         text = answer
 
+    if emit:
+        await emit(
+            "agent_phase",
+            {"phase": "done", "message": "已整理好回答"},
+        )
     return AgentRunResult(
         agent_id=agent.id,
         outputs=outputs,

@@ -94,6 +94,8 @@ async def stream_events(run_id: str, request: Request):
             cursor_seq = max(cursor_seq, event.seq)
             yield _serialize(event)
             if event.type in _TERMINAL_EVENTS:
+                # 终态帧后稍等再断开，避免客户端还没读完就被连接关闭截断。
+                await asyncio.sleep(0.2)
                 return
         if run.status in TERMINAL_STATUSES:
             return
@@ -111,6 +113,8 @@ async def stream_events(run_id: str, request: Request):
                 cursor_seq = event.seq
                 yield _serialize(event)
                 if event.type in _TERMINAL_EVENTS:
+                    # 终态帧后稍等再断开，避免客户端还没读完就被连接关闭截断。
+                    await asyncio.sleep(0.2)
                     return
         finally:
             event_bus.unregister(run_id, queue)

@@ -6,6 +6,7 @@ export type EventType =
   | "token" | "tool_call" | "tool_result"
   | "knowledge_retrieved"
   | "plan" | "plan_retry" | "verification"
+  | "agent_phase" | "plan_step"
   | "human_required" | "run_completed" | "run_failed";
 
 export interface RunEvent {

@@ -27,6 +27,27 @@ class Conversation(CamelModel):
     updated_at: str
 
 
+class ChatProcessStep(CamelModel):
+    index: int
+    title: str
+    status: str = "pending"
+    note: str = ""
+
+
+class ChatProcessTool(CamelModel):
+    name: str
+    status: str = "ok"
+    latency_ms: int = 0
+    error: str = ""
+
+
+class ChatProcess(CamelModel):
+    goal: str = ""
+    steps: list[ChatProcessStep] = Field(default_factory=list)
+    tools: list[ChatProcessTool] = Field(default_factory=list)
+    verification: dict[str, Any] | None = None
+
+
 class ChatMessage(CamelModel):
     id: str
     role: Literal["user", "assistant"]
@@ -38,6 +59,7 @@ class ChatMessage(CamelModel):
     tokens: int = 0
     cost: float = 0.0
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    process: ChatProcess | None = None
 
 
 class ConversationDetail(Conversation):
@@ -60,6 +82,10 @@ class ChatTurnCreate(CamelModel):
 
 class ChatTurnResult(CamelModel):
     conversation_id: str
-    turn_id: str
-    run_id: str
+    turn_id: str | None = None
+    run_id: str | None = None
     status: str
+    queued: bool = False
+    queue_id: str | None = None
+    queue_position: int = 0
+    active_run_id: str | None = None

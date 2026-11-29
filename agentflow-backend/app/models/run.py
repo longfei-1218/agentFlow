@@ -13,6 +13,8 @@ EventType = Literal[
     "knowledge_retrieved",
     # 工程化执行：计划节点、计划重试与确定性验收节点
     "plan", "plan_retry", "verification",
+    # 对话过程展示：阶段状态与计划步骤进度
+    "agent_phase", "plan_step",
     "human_required", "run_completed", "run_failed",
 ]
 

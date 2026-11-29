@@ -1,4 +1,5 @@
 """AgentFlow Studio API 入口。"""
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ from app.config import settings
 from app.database import db, init_db
 from app.services.code_meta import git_meta, init_code_meta
 from app.services.run_manager import run_manager
+from app.services.run_repo import fail_stale_runs
 
 
 @asynccontextmanager
@@ -22,6 +24,10 @@ async def lifespan(app: FastAPI):
     # 启动时固定当前 HEAD，运行期间不再重读；发布与运行清单共用这一份元信息
     init_code_meta()
     await init_db()
+    # 单进程部署：上次进程遗留的 pending/running run 已无执行器，先落 failed；
+    # 再恢复被中断的会话队列，否则同会话会永久被判忙。
+    await fail_stale_runs("服务重启，执行中断")
+    app.state.queue_recovery_task = asyncio.create_task(chat.resume_pending_queues())
     yield
     # 先给执行器留下终态再关库，避免出现永远 running 的僵尸记录
     await run_manager.shutdown()

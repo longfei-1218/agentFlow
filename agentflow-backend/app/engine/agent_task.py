@@ -1,6 +1,8 @@
 """单 Agent Run：把 AgentRunner 接进现有 runs/SSE 体系。"""
 import asyncio
+import logging
 import uuid
+from typing import Awaitable, Callable
 
 import orjson
 
@@ -14,6 +16,24 @@ from app.services.event_bus import event_bus, utc_now
 from app.services.run_manager import run_manager
 from app.services.run_repo import update_run
 from app.services.tenancy import require_owner
+
+
+def _compact_tool_calls(trace: list[dict]) -> list[dict]:
+    """聊天历史只需要工具名/成败/耗时，不回传参数和完整结果，避免过程卡膨胀。"""
+    compacted: list[dict] = []
+    for item in trace:
+        if not isinstance(item, dict):
+            continue
+        compacted.append(
+            {
+                "tool": str(item.get("tool") or item.get("name") or "工具")[:80],
+                "source": str(item.get("source") or "")[:20],
+                "ok": bool(item.get("ok", True)),
+                "latencyMs": int(item.get("latencyMs") or 0),
+                "error": str(item.get("error") or "")[:200],
+            }
+        )
+    return compacted
 
 
 async def create_agent_run(
@@ -68,7 +88,20 @@ async def start_agent_run(
     chat_text: str | None = None,
     chat_history: str | None = None,
     user_text: str | None = None,
+    on_settled: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
+    notified = False
+
+    async def notify_settled() -> None:
+        nonlocal notified
+        if notified or on_settled is None:
+            return
+        notified = True
+        try:
+            await on_settled()
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("on_settled 回调失败 run=%s", run_id)
+
     await update_run(
         run_id, status=RunStatus.RUNNING.value, started_at=utc_now()
     )
@@ -119,6 +152,7 @@ async def start_agent_run(
             error=str(exc),
             finished_at=utc_now(),
         )
+        await notify_settled()
         return
     except Exception as exc:  # noqa: BLE001
         message = f"{type(exc).__name__}: {exc}"
@@ -128,6 +162,7 @@ async def start_agent_run(
         await update_run(
             run_id, status=RunStatus.FAILED.value, error=message, finished_at=utc_now()
         )
+        await notify_settled()
         return
 
     await event_bus.emit(
@@ -142,6 +177,32 @@ async def start_agent_run(
             "cost": result.cost,
         },
     )
+    stored_outputs = dict(result.outputs)
+    if result.narration:
+        # 该键只用于会话回放；不参与 Agent 输出 schema 校验
+        stored_outputs["_narration"] = result.narration
+    if result.plan:
+        stored_outputs["_plan"] = result.plan
+    if result.verification:
+        stored_outputs["_verification"] = result.verification
+    if result.artifacts:
+        # 该键只用于会话回放；不参与 Agent 输出 schema 校验
+        stored_outputs["_artifacts"] = result.artifacts
+    if result.tool_calls:
+        stored_outputs["_tool_calls"] = _compact_tool_calls(result.tool_calls)
+
+    # 先落库再发 run_completed：前端收到终态后会立即重载会话，必须能读到过程卡数据
+    await update_run(
+        run_id,
+        status=RunStatus.SUCCEEDED.value,
+        outputs_json=orjson.dumps(stored_outputs).decode(),
+        token_usage=result.tokens,
+        cost=round(result.cost, 6),
+        finished_at=utc_now(),
+    )
+    # 先启动队列里的下一条，再发 run_completed；前端收到终态后重载会话时
+    # 能直接看到新的 pending assistant 并继续订阅，不会出现中间空窗。
+    await notify_settled()
     await event_bus.emit(
         run_id,
         "run_completed",
@@ -158,24 +219,4 @@ async def start_agent_run(
             "plan": result.plan,
             "verification": result.verification,
         },
-    )
-    stored_outputs = dict(result.outputs)
-    if result.narration:
-        # 该键只用于会话回放；不参与 Agent 输出 schema 校验
-        stored_outputs["_narration"] = result.narration
-    if result.plan:
-        stored_outputs["_plan"] = result.plan
-    if result.verification:
-        stored_outputs["_verification"] = result.verification
-    if result.artifacts:
-        # 该键只用于会话回放；不参与 Agent 输出 schema 校验
-        stored_outputs["_artifacts"] = result.artifacts
-
-    await update_run(
-        run_id,
-        status=RunStatus.SUCCEEDED.value,
-        outputs_json=orjson.dumps(stored_outputs).decode(),
-        token_usage=result.tokens,
-        cost=round(result.cost, 6),
-        finished_at=utc_now(),
     )

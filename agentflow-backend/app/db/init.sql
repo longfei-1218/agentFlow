@@ -248,6 +248,25 @@ CREATE TABLE IF NOT EXISTS chat_turns (
 
 CREATE INDEX IF NOT EXISTS idx_chat_turns_conv ON chat_turns(conversation_id, created_at);
 
+-- 运行中追加的对话：先排队，当前 run 结束后由服务端自动串行派发
+CREATE TABLE IF NOT EXISTS chat_queue (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    variables_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending', -- pending | dispatched | cancelled | failed
+    run_id TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_queue_conv
+    ON chat_queue(owner_id, conversation_id, status, created_at);
+
+
 -- v2：Agent 是用户私有资源，整份定义（变量/提示词/资源/模型/输出）存 JSON
 CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,

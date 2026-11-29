@@ -2,7 +2,7 @@
 
 多用户 Web 端 Agent 编排平台。每个账号拥有自己的 Agent 库、Flow、运行记录、工具 / MCP / 知识库和 LLM Key；Flow v2 只用六类编排节点引用 Agent，运行过程通过 SSE 实时展示 token、工具调用、审批与指标。
 
-当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 131 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent、两 Agent 串联，以及 plan/verify 工程化执行与无 `history` 变量的多轮记忆；项目学习 Agent 已用真实 run 端到端产出 HTML 诊断报告。
+当前状态：**Flow v2 + 前端切换 + 步骤 5 收尾已完成**。后端 140 条测试通过，前端 `tsc --noEmit` 与 `vite build` 通过，真实 DeepSeek 网关已跑通单 Agent、知识库 Agent、零变量 Agent、两 Agent 串联，以及 plan/verify 工程化执行与无 `history` 变量的多轮记忆；项目学习 Agent 已用真实 run 端到端产出 HTML 诊断报告，并验证代码驱动的步骤进度、运行中补充排队、任务停止与清空队列。
 
 ---
 
@@ -33,12 +33,16 @@ docs/
 
 - **Agent 直聊历史默认注入**：不要求 Agent 声明 `history` 变量；每轮自动带入最近 6 轮 / 3000 字，有 `history` 变量时仍走模板注入，避免重复。
 - **Agent 工程化执行（可选）**：`model.planEnabled` 先出结构化计划，`model.verifyEnabled` 在执行后做确定性验收（必含项、产物存在性、DOCX 正文可解析、工具全失败、计划允许的工具集、产物策略与数量）；计划里的 `allowed_tools` 会真正过滤 Act 阶段工具，空数组表示禁止调用工具，`artifact_policy=none` 时禁止落盘。验收不通过会把错误回给模型自动修复一轮，失败轮次的产物不并入最终交付。计划 JSON 两次解析失败会退回确定性兜底计划。计划和验收结果写入 run outputs 的 `_plan` / `_verification`，过程文本写入 `_narration`，避免终态只保留最后一段。
+- **对话执行过程可视化**：Agent 计划额外产出与 `steps` 等长的 `step_tools`（该步主要使用的工具，纯思考/归纳步骤留空）。运行时 `_act_loop` 按真实的工具调用推进步骤：调用前把对应步骤置为 `running`，调用成功置 `completed`，工具报错置 `failed`；最终回答时只把没有工具要求或工具确实已执行的剩余步骤收尾，计划里要求工具但从未执行的步骤保留为 `failed`。模型不接触任何“进度上报工具”，进度是代码事实而不是模型自述。Agent 运行时发出 `agent_phase`（thinking / planning / acting / verifying / done）、`plan`（含每步初始状态）、`plan_step`（步骤状态与说明）、`tool_call` / `tool_result`、`verification` 事件；前端 `AgentRunProcess` 把这些事件渲染为可折叠过程卡：运行时显示当前动作、步骤清单、完成计数和工具调用，结束后自动收起；历史会话从 `run.outputs` 还原 `ChatMessage.process`，同样可展开复核。
+- **对话同会话串行 + 运行中补充队列**：`POST /chat/conversations/{id}/turns` 先取得会话级锁。会话没有活跃 run 时直接创建新一轮；已有 pending / running / waiting_human 的 run 时不再返回 409，而是把消息写入 `chat_queue`（每会话最多 5 条 pending），当前 run 落终态后由执行器回调自动串行派发下一条。前端运行中输入框保持可编辑，发送按钮变为「排队」，消息立即显示「排队中」；服务端 `conversation_messages` 会把 pending 队列合并成 `status=queued` 的用户消息，刷新页面也不丢。排队是“本轮结束后的下一轮”，不会注入正在执行的 LLM 上下文。
+- **停止与取消**：聊天页运行中显示「停止」。`POST /chat/conversations/{id}/cancel` 先取消该会话全部 pending 队列，再对当前 run 发协作式取消令牌；1.2 秒内没退栈就强制取消协程，并由 API 兜底写 `cancelled` 终态。正在执行的单次工具调用无法瞬时打断，会等它返回或协程被取消。服务启动时把上一个进程遗留的非终态 run 落 `failed`，并恢复 pending 队列。
+- **发送限流与防抖**：前端 300ms 重入防抖 + `sendLockRef`；后端按用户维度做令牌桶，容量 8、每分钟补 12 条，超出返回 `429 CHAT_RATE_LIMITED` 与 `Retry-After`。限流在入队前执行，排队消息也占额度。当前令牌桶是单进程内存实现，多 worker 需换 Redis 共享计数；会话锁同理仍是单进程内存锁。
 - **R6.0 版本管理**：草稿层（`agents` / `flows`）可编辑；发布层（`agent_versions` / `flow_versions`）只追加、不可变。发布时记录配置指纹、工具/MCP/知识库指纹、启动时固定的代码 commit，并绑定各 Agent 节点的发布版本。发布不检查内容是否有改动（同配置可再发一版）；版本名必填、说明可留空。自动保存不产生版本；Flow 首次发布从 v1 → v2。
   - **运行口径**：始终使用当前保存的草稿；`runs.manifest_json` 同时记录发布指针与当前指纹，两者不一致时 `version_mode=draft`，评测默认只认 `published`。
   - **回滚口径**：把发布指针指回历史版本 + 该版本快照写回草稿，不新增版本、不删除历史、不改任何 Agent 版本号；后续发布按 `MAX(version)+1` 继续。
   - **升级兼容**：后端启动时对存量 Agent / v2 Flow 登记一次基线 v1（`note=基线导入`），只跑一次。
   - **暂不做**：版本 diff（本期先提供每个版本的完整配置快照）。
-- **R6 质量评价**：单次 run 先算结果 / 轨迹 / 资源 / 系统四组共 14 个确定性指标（总权重 100），再按证据归因到 `flow / agent / resource / runtime / model`；硬失败直接判 F。每次评测把压缩后的结构化 trace（节点、工具、资源指纹、产物、plan、verification、timeline）和版本清单写入 `eval_results`，版本对比按 `targetVersion + versionMode + configHash` 分组。入口 `/eval`，设计口径与限制见 `docs/quality-evaluation-design.md`。
+- **R6 质量评价**：单次 run 先算结果 / 轨迹 / 资源 / 系统四组共 14 个确定性指标（总权重 100），再按证据归因到 `flow / agent / resource / runtime / model`；硬失败直接判 F。每次评测把压缩后的结构化 trace（节点、工具、资源指纹、产物、plan、verification、timeline）和版本清单写入 `eval_results`，版本对比按 `targetVersion + versionMode + configHash` 分组。入口 `/eval`；点记录「详情」会以独立弹窗打开评测详情，默认进入「结构化 Trace」，顶部展示轨迹组 6 项指标（完整度 / 工具正确率 / 步骤效率 / 计划遵循 / 循环风险 / 时延），下方是过程事件时间线；按 Esc、点遮罩或右上角关闭。设计口径与限制见 `docs/quality-evaluation-design.md`。
 - **项目学习 Agent**：`scripts/create_project_learning_agent.py` 幂等创建「项目学习 Agent」，挂载 `search_interview_experiences`、`inspect_local_project`、`read_public_repo`、`render_learning_report`。面经工具分别解析牛客站内搜索与 360 搜索里的小红书公开卡片，返回原始 URL 和“搜索摘要”标注；项目工具只读、限制在 `AGENTFLOW_PROJECT_ROOTS` 内并跳过密钥/数据/构建产物；报告工具只收结构化字段，负责 HTML 模板、转义和响应式/打印样式。工具定义在 `resources/builtin_tools/<name>/{manifest.json,tool.py}`，测试见 `tests/test_project_learning.py`。
 - **Agent 节点显式映射**：`{agentId, inputMap}`；`inputMap` 支持 `{{start.x}}`、`{{<nodeId>.output.field}}`、`{{<nodeId>.text}}`、`{{nodes.<nodeId>.output.field}}`。必填变量未映射会在运行前被 `FLOW_INVALID` 拦截并定位到节点。
 - **对话历史按作用域隔离**：`agentId + flowId + nodeId`；Agent 库直聊只有 `agentId`。每轮创建一条 `targetType=agent` 的 run。
@@ -141,7 +145,8 @@ npm run dev
 
 - `POST/GET /api/chat/conversations`
 - `GET/DELETE /api/chat/conversations/{id}`
-- `POST /api/chat/conversations/{id}/turns`：202，返回 `runId`
+- `POST /api/chat/conversations/{id}/turns`：202；空闲时返回 `{runId}`，运行中返回 `{queued:true, queueId, queuePosition, activeRunId}`；超限返回 429 `CHAT_RATE_LIMITED`
+- `POST /api/chat/conversations/{id}/cancel`：停止当前 run 并清空 pending 队列，返回 `{status, cancelled, runId, clearedQueue}`
 
 **Run**
 

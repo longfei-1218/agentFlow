@@ -6,7 +6,7 @@ import pytest
 
 from app.engine import agent_runner
 from app.models.agent import Agent, AgentCreate
-from app.services.chat_repo import answer_text
+from app.services.chat_repo import _process_from_outputs, answer_text
 from app.services.llm import LLMConfig, LLMDelta
 
 CONFIG = LLMConfig(base_url="http://test", api_key="sk-test", model="fake-model")
@@ -389,4 +389,150 @@ def test_answer_text_keeps_intermediate_narration():
     text = answer_text(outputs)
     assert text.startswith("## 一、仓库读取")
     assert "## 三、已生成文件" in text
+
+
+def test_set_plan_step_updates_state_and_dedupes():
+    plan = {"steps": ["检索面经", "读取项目", "生成报告"]}
+    event = agent_runner._set_plan_step(plan, 1, "running", "正在读取核心模块")
+    assert event == {
+        "step": 2,
+        "total": 3,
+        "title": "读取项目",
+        "status": "running",
+        "note": "正在读取核心模块",
+    }
+    assert plan["stepStates"] == ["pending", "running", "pending"]
+    assert plan["stepNotes"] == {"2": "正在读取核心模块"}
+    assert agent_runner._set_plan_step(plan, 1, "unknown") is None
+    assert agent_runner._set_plan_step(plan, 9, "running") is None
+    # 同一状态同一说明不重复发事件；完成后不允许回退成 running
+    assert agent_runner._set_plan_step(plan, 1, "running", "正在读取核心模块") is None
+    agent_runner._set_plan_step(plan, 1, "completed", "已完成：读取项目")
+    assert agent_runner._set_plan_step(plan, 1, "running", "重新开始") is None
+
+
+def test_resolve_step_tools_keeps_alignment_and_maps_alias():
+    bound = [
+        agent_runner.BoundTool(
+            fc_name="search_interview_experiences",
+            display_name="检索面经",
+            kind="tool",
+            description="",
+            parameters={},
+            alias="interview_search",
+        )
+    ]
+    plan = {
+        "steps": ["检索面经", "分析材料", "写总结"],
+        "step_tools": ["", "interview_search", ""],
+    }
+    assert agent_runner._resolve_step_tools(plan, bound) == [
+        "",
+        "search_interview_experiences",
+        "",
+    ]
+    # 空字符串必须保留，否则后面的步骤会错位
+    assert plan["stepTools"][0] == ""
+    assert plan["stepTools"][2] == ""
+
+
+@pytest.mark.asyncio
+async def test_act_loop_advances_steps_from_real_tool_calls(monkeypatch):
+    plan = {
+        "steps": ["读取项目", "整理回答"],
+        "stepTools": ["inspect_local_project", ""],
+        "stepStates": ["running", "pending"],
+        "stepNotes": {},
+    }
+    emitted: list[tuple[str, dict]] = []
+
+    async def emit(event_type: str, payload: dict) -> None:
+        emitted.append((event_type, payload))
+
+    rounds = {"n": 0}
+
+    async def fake_stream(*args, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            return agent_runner.RoundResult(
+                text="",
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "name": "inspect_local_project",
+                        "arguments": "{}",
+                    }
+                ],
+                finish_reason="tool_calls",
+            )
+        return agent_runner.RoundResult(text="最终回答", finish_reason="stop")
+
+    async def fake_execute(call, bound, *, emit, trace, artifacts=None):
+        return {"role": "tool", "tool_call_id": call.get("id"), "content": "项目结构已读取"}
+
+    monkeypatch.setattr(agent_runner, "_stream_round", fake_stream)
+    monkeypatch.setattr(agent_runner, "_execute_call", fake_execute)
+    bound = [
+        agent_runner.BoundTool(
+            fc_name="inspect_local_project",
+            display_name="读取本地项目",
+            kind="tool",
+            description="",
+            parameters={},
+        )
+    ]
+    answer, used_rounds = await agent_runner._act_loop(
+        llm_config=CONFIG,
+        agent=make_agent(),
+        messages=[{"role": "user", "content": "看看项目"}],
+        tools=[item.schema() for item in bound],
+        bound=bound,
+        force_names=set(),
+        force_tool_choice="auto",
+        model="fake-model",
+        usage=agent_runner.AgentUsage(model="fake-model"),
+        emit=emit,
+        stop=None,
+        trace=[],
+        artifacts=[],
+        called=set(),
+        rounds=0,
+        narration_parts=[],
+        plan=plan,
+    )
+    assert answer == "最终回答"
+    assert used_rounds == 1
+    assert plan["stepStates"] == ["completed", "completed"]
+    assert plan["stepNotes"]["1"] == "已完成：读取项目"
+    assert plan["stepNotes"]["2"] == "已完成：整理回答"
+    steps = [payload for event, payload in emitted if event == "plan_step"]
+    assert [item["status"] for item in steps] == ["completed", "running", "completed"]
+
+
+def test_drop_count_terms_keeps_real_keywords():
+    assert agent_runner._drop_count_terms(
+        ["3 条要点", "五个建议", "AgentFlow", "README.md"]
+    ) == ["AgentFlow", "README.md"]
+
+
+def test_chat_process_from_run_outputs():
+    outputs = {
+        "_plan": {
+            "goal": "诊断项目",
+            "steps": ["读取项目", "生成报告"],
+            "stepStates": ["completed", "running"],
+            "stepNotes": {"1": "已读取入口文件"},
+        },
+        "_tool_calls": [
+            {"tool": "inspect_local_project", "ok": True, "latencyMs": 120}
+        ],
+        "_verification": {"ok": True, "errors": [], "warnings": ["示例警告"]},
+    }
+    process = _process_from_outputs(outputs)
+    assert process is not None
+    assert process.goal == "诊断项目"
+    assert process.steps[0].status == "completed"
+    assert process.steps[0].note == "已读取入口文件"
+    assert process.tools[0].name == "inspect_local_project"
+    assert process.verification == {"ok": True, "errors": [], "warnings": ["示例警告"]}
 

@@ -4,6 +4,7 @@ from fastapi import HTTPException
 
 from app.database import db
 from app.models.run import Run, RunStatus
+from app.services.event_bus import utc_now
 from app.services.tenancy import require_owner
 
 TERMINAL_STATUSES = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
@@ -67,6 +68,25 @@ async def update_run(run_id: str, *, owner_id: str | None = None, **fields) -> N
         f"UPDATE runs SET {assignments} WHERE id = ? AND owner_id = ?",
         [*fields.values(), run_id, owner],
     )
+
+
+async def fail_stale_runs(reason: str) -> int:
+    """服务启动时收尾上一个进程遗留的非终态 run。
+
+    单进程部署下这些任务已经不存在，必须落 failed，否则同会话会永久被判忙；
+    多 worker 共享数据库时不能无条件调用，否则会误杀别的 worker 上的活任务。
+    """
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM runs WHERE status IN ('pending', 'running', 'waiting_human')"
+    )
+    count = int(row["n"]) if row else 0
+    if count:
+        await db.execute(
+            "UPDATE runs SET status = ?, error = ?, finished_at = ? "
+            "WHERE status IN ('pending', 'running', 'waiting_human')",
+            (RunStatus.FAILED.value, reason, utc_now()),
+        )
+    return count
 
 
 async def max_seq(run_id: str) -> int:

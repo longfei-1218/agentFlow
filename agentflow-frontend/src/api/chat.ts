@@ -26,6 +26,31 @@ export interface ChatArtifact {
   format?: string;
 }
 
+export interface ChatProcessStep {
+  index: number;
+  title: string;
+  status: "pending" | "running" | "completed" | "failed";
+  note?: string;
+}
+
+export interface ChatProcessTool {
+  name: string;
+  status: string;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface ChatProcess {
+  goal: string;
+  steps: ChatProcessStep[];
+  tools: ChatProcessTool[];
+  verification?: {
+    ok: boolean;
+    errors?: string[];
+    warnings?: string[];
+  } | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
@@ -37,6 +62,7 @@ export interface ChatMessage {
   tokens: number;
   cost: number;
   artifacts?: ChatArtifact[];
+  process?: ChatProcess | null;
 }
 
 export interface ConversationDetail extends Conversation {
@@ -45,9 +71,20 @@ export interface ConversationDetail extends Conversation {
 
 export interface ChatTurnResult {
   conversationId: string;
-  turnId: string;
-  runId: string;
+  turnId?: string | null;
+  runId?: string | null;
   status: string;
+  queued?: boolean;
+  queueId?: string | null;
+  queuePosition?: number;
+  activeRunId?: string | null;
+}
+
+export interface ChatCancelResult {
+  status: string;
+  cancelled: boolean;
+  runId?: string | null;
+  clearedQueue?: number;
 }
 
 export const chatApi = {
@@ -76,4 +113,6 @@ export const chatApi = {
     api
       .post<ChatTurnResult>(`/chat/conversations/${id}/turns`, { content, variables })
       .then((r) => r.data),
+  cancel: (id: string) =>
+    api.post<ChatCancelResult>(`/chat/conversations/${id}/cancel`).then((r) => r.data),
 };

@@ -30,6 +30,10 @@ async def client(tmp_path, monkeypatch):
     await run_manager.shutdown()
     _reset_locks()
 
+    from app.services.chat_rate_limit import chat_rate_limiter
+
+    chat_rate_limiter.reset()
+
     # 测试默认用户：直接建号 + 会话，避免每个用例都跑一次登录的哈希开销。
     user = await auth_repo.create_user(TEST_PHONE, TEST_PASSWORD)
     token, _expires = await auth_repo.create_session(user.id)

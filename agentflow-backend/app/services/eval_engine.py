@@ -514,6 +514,30 @@ def build_trace(run: Run, events: list[RunEvent]) -> StructuredTrace:
                     data=_truncate(payload, 300),
                 )
             )
+        elif event.type in {"agent_phase", "plan_step"}:
+            timeline.append(
+                TraceTimelineItem(
+                    seq=event.seq,
+                    at=event.created_at,
+                    type=event.type,
+                    category="progress",
+                    node_id=event.node_id,
+                    title=(
+                        f"步骤 {payload.get('step')}/{payload.get('total')} · {payload.get('title') or ''}"
+                        if event.type == "plan_step"
+                        else f"阶段 · {payload.get('phase') or ''}"
+                    ),
+                    summary=str(payload.get("note") or payload.get("message") or "")[:200],
+                    status=(
+                        "error"
+                        if payload.get("status") == "failed"
+                        else "ok"
+                        if payload.get("status") == "completed"
+                        else "running"
+                    ),
+                    data=_truncate(payload, 200),
+                )
+            )
         elif event.type == "human_required":
             node.status = "waiting_human"
             timeline.append(
